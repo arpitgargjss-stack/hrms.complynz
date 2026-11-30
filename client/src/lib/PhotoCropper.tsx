@@ -9,7 +9,7 @@ const MAX_ZOOM = 4;
  * Starts from `defaultCrop` (top-biased on portrait photos). The chosen square is baked into the saved JPEG,
  * so every avatar in the app (org chart, Home, team cards, profile) shows exactly what was framed here.
  */
-export function PhotoCropper({ file, onDone, onCancel }: { file: File; onDone: (p: { blob: Blob; mime: string }) => void; onCancel: () => void }) {
+export function PhotoCropper({ file, note, onDone, onCancel }: { file: File; note?: string; onDone: (p: { blob: Blob; mime: string }) => void; onCancel: () => void }) {
   const [url] = useState(() => URL.createObjectURL(file));
   useEffect(() => () => URL.revokeObjectURL(url), [url]);
   const [size, setSize] = useState<{ w: number; h: number } | null>(null);
@@ -73,6 +73,7 @@ export function PhotoCropper({ file, onDone, onCancel }: { file: File; onDone: (
       <div style={{ flex: "1 1 200px", minWidth: 0 }}>
         <p style={{ margin: "0 0 10px" }}><b>Position your photo</b></p>
         <p className="k" style={{ margin: "0 0 12px" }}>Drag the photo so your whole face sits inside the circle. Zoom in if it looks small.</p>
+        {note && <p className="note info" style={{ margin: "0 0 12px" }}>{note}</p>}
         <label className="fld" style={{ maxWidth: 260 }}><span>Zoom</span>
           <input type="range" min={1} max={MAX_ZOOM} step={0.01} value={zoom} disabled={!size} onChange={(e) => setZoomKeep(Number(e.target.value))} />
         </label>

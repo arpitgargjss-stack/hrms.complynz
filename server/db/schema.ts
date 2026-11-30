@@ -55,7 +55,7 @@ export const managerChanges = pgTable("hr_manager_changes", {
 });
 
 export const files = pgTable("hr_files", {
-  id: id(), kind: text("kind").notNull(), // pan | aadhaar | bank_proof | photo | stamp | signature | bill | policy | letter | other
+  id: id(), kind: text("kind").notNull(), // pan | aadhaar | bank_proof | photo | photo_original | stamp | signature | bill | policy | letter | other
   ownerEmployeeId: uuid("owner_employee_id"), originalName: text("original_name").notNull(), mime: text("mime").notNull(),
   sizeBytes: integer("size_bytes").notNull(), sha256: text("sha256").notNull(), storageKey: text("storage_key").notNull(),
   uploadedBy: text("uploaded_by").notNull(), createdAt: created(),

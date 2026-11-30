@@ -16,6 +16,15 @@ export function usePhotoUrl(fileId: string | null | undefined) {
   });
 }
 
+/** Download a stored file (with the bearer token) as a File, e.g. to re-open a photo in the cropper. */
+export async function fetchFile(fileId: string, name = "photo"): Promise<File> {
+  const token = await getAuthToken();
+  const res = await fetch(`/api/files/${fileId}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  if (!res.ok) throw new Error("Photo unavailable");
+  const blob = await res.blob();
+  return new File([blob], name, { type: blob.type, lastModified: Date.now() });
+}
+
 /** Round profile photo with an initials fallback. `src` overrides the stored photo (used for a local preview). */
 export function Avatar({ name, fileId, src, size = 40 }: { name: string; fileId?: string | null; src?: string | null; size?: number }) {
   const q = usePhotoUrl(src ? null : fileId);

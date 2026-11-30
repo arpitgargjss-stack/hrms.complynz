@@ -404,7 +404,7 @@ const SIG: Record<string, (b: Buffer) => boolean> = {
   "image/webp": (b) => b.subarray(0, 4).toString("latin1") === "RIFF" && b.subarray(8, 12).toString("latin1") === "WEBP",
 };
 const docBody = z.object({
-  kind: z.enum(["pan", "aadhaar", "bank_proof", "photo"]), name: z.string().trim().min(1).max(200),
+  kind: z.enum(["pan", "aadhaar", "bank_proof", "photo", "photo_original"]), name: z.string().trim().min(1).max(200),
   mime: z.enum(["application/pdf", "image/png", "image/jpeg", "image/webp"]), dataBase64: z.string().min(8).max(15_000_000),
 }).strict();
 
@@ -413,7 +413,7 @@ r.post("/employees/:id/documents", wrap(async (req, res) => {
   const id = idParam(req);
   if (!(a.employeeId === id || scope(req, "people.write") === "all")) throw new HttpError(403, "Not allowed");
   const b = parse(docBody, req.body);
-  if (b.kind === "photo" && b.mime === "application/pdf") throw new HttpError(400, "Photo must be an image");
+  if ((b.kind === "photo" || b.kind === "photo_original") && b.mime === "application/pdf") throw new HttpError(400, "Photo must be an image");
   const [e] = await db.select({ id: S.employees.id }).from(S.employees).where(eq(S.employees.id, id)).limit(1);
   if (!e) throw new HttpError(404, "Not found");
   const buf = Buffer.from(b.dataBase64.replace(/^data:[^,]*,/, ""), "base64");
@@ -428,6 +428,17 @@ r.post("/employees/:id/documents", wrap(async (req, res) => {
   }
   await logAudit(a.email, "document.upload", "file", f.id, { kind: b.kind, ownerEmployeeId: id, sizeBytes: f.sizeBytes });
   res.status(201).json({ id: f.id, kind: f.kind, name: f.originalName, mime: f.mime, sizeBytes: f.sizeBytes, createdAt: f.createdAt });
+}));
+
+// The uncropped photo a profile picture was framed from, so its position can be adjusted later without
+// re-uploading. Only the person and HR can read it (the /files route's default rule for unlisted kinds).
+r.get("/employees/:id/photo-original", wrap(async (req, res) => {
+  const a = actorOf(req);
+  const id = idParam(req);
+  if (!(a.employeeId === id || scope(req, "people.write") === "all")) throw new HttpError(403, "Not allowed");
+  const [f] = await db.select({ id: S.files.id }).from(S.files)
+    .where(and(eq(S.files.ownerEmployeeId, id), eq(S.files.kind, "photo_original"))).orderBy(desc(S.files.createdAt)).limit(1);
+  res.json({ fileId: f?.id ?? null });
 }));
 
 r.get("/employees/:id/documents", wrap(async (req, res) => {
