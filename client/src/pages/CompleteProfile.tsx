@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, fileToBase64 } from "../lib/api";
-import { Avatar, squarePhoto } from "../lib/Avatar";
+import { Avatar, fetchFile } from "../lib/Avatar";
+import { shrinkImage } from "../lib/shrinkImage";
+import { PhotoCropper } from "../lib/PhotoCropper";
 import { Card, ErrorNote, Field } from "../lib/ui";
 import { AccountNumberInput } from "../lib/AccountNumberInput";
 import { accountConfirmError } from "../../../shared/hr/accountConfirm";
@@ -38,6 +40,24 @@ export function ProfileForm({ id, emp, onDone, submitLabel = "Save profile", req
   const [f, setF] = useState<Form>(() => ({ ...Object.fromEntries(TEXT.map((k) => [k, emp[k] ?? ""])), accountNumber: "", accountConfirm: "" }) as Form);
   const [photo, setPhoto] = useState<{ blob: Blob; mime: string; preview: string } | null>(null);
   const [photoErr, setPhotoErr] = useState<string | null>(null);
+  // The uncropped photo the avatar is framed from. `fresh` = picked just now, so it still needs uploading;
+  // otherwise it came from the server and the framing can be adjusted without re-uploading.
+  const [source, setSource] = useState<{ file: File; fresh: boolean } | null>(null);
+  const [cropping, setCropping] = useState(false);
+  const [loadingOriginal, setLoadingOriginal] = useState(false);
+  const [oldPhotoNote, setOldPhotoNote] = useState(false);
+  async function adjustExisting() {
+    if (source) return setCropping(true);
+    if (!emp.photoFileId) return;
+    setPhotoErr(null); setLoadingOriginal(true);
+    try {
+      const o = await api<{ fileId: string | null }>(`/employees/${id}/photo-original`);
+      // Photos saved before originals were kept only exist as the cropped square: frame within that.
+      setOldPhotoNote(!o.fileId);
+      setSource({ file: await fetchFile(o.fileId ?? emp.photoFileId, "profile-photo"), fresh: false });
+      setCropping(true);
+    } catch (e) { setPhotoErr((e as Error).message); } finally { setLoadingOriginal(false); }
+  }
   useEffect(() => () => { if (photo) URL.revokeObjectURL(photo.preview); }, [photo]);
   const set = (k: keyof Form) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
 
@@ -46,14 +66,17 @@ export function ProfileForm({ id, emp, onDone, submitLabel = "Save profile", req
     if (!file) return;
     if (!/^image\/(png|jpeg|webp)$/.test(file.type)) return setPhotoErr("Choose a PNG, JPEG or WebP image.");
     if (file.size > 10 * 1024 * 1024) return setPhotoErr("That image is over 10 MB.");
-    const p = await squarePhoto(file);
-    setPhoto({ ...p, preview: URL.createObjectURL(p.blob) });
+    setSource({ file, fresh: true }); setOldPhotoNote(false); setCropping(true);
   }
 
   const save = useMutation({
     mutationFn: async () => {
       const mismatch = accountConfirmError(f.accountNumber, f.accountConfirm);
       if (mismatch) throw new Error(mismatch);
+      if (photo && source?.fresh) {
+        const o = await shrinkImage(source.file, { maxEdge: 2000, skipBelow: 0 });
+        await api(`/employees/${id}/documents`, { method: "POST", body: { kind: "photo_original", name: o.name, mime: o.mime, dataBase64: await fileToBase64(o.blob) } });
+      }
       if (photo) await api(`/employees/${id}/documents`, { method: "POST", body: { kind: "photo", name: "profile-photo.jpg", mime: photo.mime, dataBase64: await fileToBase64(photo.blob) } });
       const body: Record<string, string | null> = {};
       for (const k of TEXT) { const v = f[k].trim(); if (v !== (emp[k] ?? "")) body[k] = v || null; }
@@ -71,21 +94,29 @@ export function ProfileForm({ id, emp, onDone, submitLabel = "Save profile", req
   return (
     <form onSubmit={(e) => {
       e.preventDefault();
+      if (cropping) { setPhotoErr("Finish positioning your photo first: press Use this photo."); return; }
       if (needPhoto) { setPhotoErr("Add a profile photo so colleagues can recognise you."); return; }
       if (onboarding && (!onb.data || ackLeft)) { setAckErr(`Tick ${ackLeft === 1 ? "the last required box" : `all ${ackLeft} required boxes`} to continue.`); document.getElementById("ob-required")?.scrollIntoView({ behavior: "smooth", block: "center" }); return; }
       save.mutate();
     }}>
+      {cropping && source ? <PhotoCropper key={source.file.name + source.file.lastModified} file={source.file} note={oldPhotoNote ? "This photo was added before full photos were kept, so you can only zoom and shift within it. To bring back anything cut off, upload it again." : undefined}
+        onDone={(p) => { setPhoto({ ...p, preview: URL.createObjectURL(p.blob) }); setCropping(false); setPhotoErr(null); }}
+        onCancel={() => { setCropping(false); if (!photo) setSource(null); }} /> :
       <div style={{ display: "flex", gap: 20, alignItems: "center", flexWrap: "wrap" }}>
         <Avatar name={emp.fullName} fileId={emp.photoFileId} src={photo?.preview} size={112} />
         <div>
-          <label className="btn" style={{ display: "inline-flex", alignItems: "center", position: "relative" }}>
-            {photo || emp.photoFileId ? "Change photo" : "Upload photo"}
-            <input type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => pick(e.target.files?.[0])} style={{ position: "absolute", width: 1, height: 1, opacity: 0 }} />
-          </label>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <label className="btn" style={{ display: "inline-flex", alignItems: "center", position: "relative" }}>
+              {photo || emp.photoFileId ? "Change photo" : "Upload photo"}
+              <input type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => { pick(e.target.files?.[0]); e.target.value = ""; }} style={{ position: "absolute", width: 1, height: 1, opacity: 0 }} />
+            </label>
+            {(photo || emp.photoFileId) && <button type="button" className="btn" disabled={loadingOriginal} onClick={adjustExisting}>{loadingOriginal ? "Loading…" : "Adjust position"}</button>}
+          </div>
           <p className="k" style={{ margin: "6px 0 0" }}>A clear, front-facing photo. It appears on the org chart and your profile.</p>
           {photoErr && <div className="note bad" role="alert" style={{ marginTop: 8 }}>{photoErr}</div>}
         </div>
-      </div>
+      </div>}
+      {cropping && photoErr && <div className="note bad" role="alert" style={{ marginTop: 8 }}>{photoErr}</div>}
 
       <h2 style={{ marginTop: 24 }}>Personal details</h2>
       <div className="grid">
