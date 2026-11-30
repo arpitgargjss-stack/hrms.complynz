@@ -15,7 +15,7 @@ export default function Payslips() {
   return (
     <Page title="My payslips">
       <Card>
-        <p className="k">Payslips appear here after payroll for the month is locked. Use View, then print or save as PDF from your browser.</p>
+        <p className="k">Payslips appear here once HR releases them for the month. Use View, then print or save as PDF from your browser.</p>
         <ErrorNote error={q.error} />
         {err && <div className="note bad" role="alert">{err}</div>}
         {q.isLoading ? <p>Loading…</p> : !q.data?.length ? <p>No payslips yet.</p> : (

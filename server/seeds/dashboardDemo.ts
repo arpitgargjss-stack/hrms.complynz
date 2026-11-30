@@ -63,7 +63,7 @@ const grossOf = new Map(people.map((e, i) => [e.id, (e.employmentType === "inter
 for (const m of months.slice(0, -1)) {
   if (existingRuns.has(m)) continue;
   const rules = (m >= "2026-10" ? RULE_PRESETS[0] : RULE_PRESETS[1]).rules;
-  const [run] = await db.insert(s.payrollRuns).values({ month: m, status: "paid", rulesSnapshot: { demo: true }, createdBy: "demo-seed", lockedBy: "demo-seed", lockedAt: new Date() }).returning();
+  const [run] = await db.insert(s.payrollRuns).values({ month: m, status: "paid", rulesSnapshot: { demo: true }, createdBy: "demo-seed", lockedBy: "demo-seed", lockedAt: new Date(), payslipsReleasedAt: new Date(), payslipsReleasedBy: "demo-seed" }).returning();
   const { to } = monthRange(m);
   for (const e of people.filter((p) => onRoll(p, to) || (p.lastWorkingDay && p.lastWorkingDay.slice(0, 7) === m))) {
     const res = computeSalary({ monthlyGrossPaise: grossOf.get(e.id)!, components: tpl, calendarDays: 30, paidDays: 30, rules, pt: { state: "Maharashtra", gender: e.gender, month: m }, tds: { taxDeductedSoFarPaise: 0, monthsRemaining: 6 } });

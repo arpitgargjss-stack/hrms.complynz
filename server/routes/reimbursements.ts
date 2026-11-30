@@ -1,6 +1,6 @@
 import { Router, type Request } from "express";
 import { z } from "zod";
-import { and, desc, eq, inArray, gte } from "drizzle-orm";
+import { and, desc, eq, inArray, gte, isNotNull } from "drizzle-orm";
 import { db, schema } from "../db";
 import { scopeFor, canAccess } from "../../shared/hr/access";
 import { checkClaim, type ReimbPolicy } from "../../shared/hr/reimbursement";
@@ -92,7 +92,7 @@ r.get("/me/reimbursements", wrap(async (req, res) => {
   const claims = await db.select().from(schema.reimbClaims).where(eq(schema.reimbClaims.employeeId, a.employeeId)).orderBy(desc(schema.reimbClaims.month), desc(schema.reimbClaims.createdAt));
   const slips = await db.select({ month: schema.payrollRuns.month, net: schema.payslips.netPayPaise, result: schema.payslips.result }).from(schema.payslips)
     .innerJoin(schema.payrollRuns, eq(schema.payslips.runId, schema.payrollRuns.id))
-    .where(and(eq(schema.payslips.employeeId, a.employeeId), inArray(schema.payrollRuns.status, ["locked", "paid"])));
+    .where(and(eq(schema.payslips.employeeId, a.employeeId), inArray(schema.payrollRuns.status, ["locked", "paid"]), isNotNull(schema.payrollRuns.payslipsReleasedAt)));
   const slipBy = new Map(slips.map((s) => [s.month, s]));
   const groups = new Map<string, typeof claims>();
   for (const c of claims) groups.set(c.month, [...(groups.get(c.month) ?? []), c]);
