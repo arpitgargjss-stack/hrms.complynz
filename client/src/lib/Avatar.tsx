@@ -29,13 +29,32 @@ export function Avatar({ name, fileId, src, size = 40 }: { name: string; fileId?
   );
 }
 
-/** Centre-crop an image to a square JPEG (max 512px) so photos stay small. Falls back to the original file. */
-export async function squarePhoto(file: File, max = 512): Promise<{ blob: Blob; mime: string }> {
+/** A square crop of the source image, in source pixels. */
+export type Crop = { x: number; y: number; side: number };
+
+/**
+ * Default square crop: full width (or height) of the photo, centred left-to-right but biased towards the top
+ * of portrait photos, so heads aren't cut off the way a plain centre crop does.
+ */
+export function defaultCrop(w: number, h: number): Crop {
+  const side = Math.min(w, h);
+  return { x: (w - side) / 2, y: h > w ? (h - side) * TOP_BIAS : (h - side) / 2, side };
+}
+/** Share of the spare height kept below the crop on portrait photos (0 = flush to the top, 0.5 = centre). */
+export const TOP_BIAS = 0.15;
+
+/** Crop an image to a square JPEG (max `max` px) so photos stay small. Uses `crop` if given, else `defaultCrop`. Falls back to the original file. */
+export async function squarePhoto(file: File, max = 512, crop?: Crop): Promise<{ blob: Blob; mime: string }> {
   try {
     const bmp = await createImageBitmap(file);
-    const side = Math.min(bmp.width, bmp.height), out = Math.min(max, side);
+    const c0 = crop ?? defaultCrop(bmp.width, bmp.height);
+    const out = Math.max(1, Math.round(Math.min(max, c0.side)));
     const c = document.createElement("canvas"); c.width = out; c.height = out;
-    c.getContext("2d")!.drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, out, out);
+    const g = c.getContext("2d")!;
+    g.fillStyle = "#fff"; g.fillRect(0, 0, out, out); // transparent PNG areas would otherwise turn black in JPEG
+    g.imageSmoothingQuality = "high";
+    g.drawImage(bmp, c0.x, c0.y, c0.side, c0.side, 0, 0, out, out);
+    bmp.close();
     const blob = await new Promise<Blob | null>((r) => c.toBlob(r, "image/jpeg", 0.88));
     if (blob) return { blob, mime: "image/jpeg" };
   } catch { /* fall through */ }
