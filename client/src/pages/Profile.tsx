@@ -70,7 +70,7 @@ export default function Profile() {
       )}
       {e && !editing && <>
         <TileGroup title="Work" tiles={work} />
-        <TileGroup title="Personal and pay" tiles={personal} foot={<>PAN and account numbers are shown masked.{e.accountMasked && <> <button type="button" className="gz-btn sm" onClick={() => setShowAcct(!showAcct)} aria-pressed={showAcct}>{showAcct ? "Hide account number" : "Show full account number"}</button></>} To upload PAN, Aadhaar or bank proof (cheque, passbook or banking screenshot), open <Link href={`/people/${id}`}>your people record</Link>.<ErrorNote error={bank.error} /></>} />
+        <TileGroup title="Personal and pay" tiles={personal} foot={<>PAN and account numbers are shown masked.{e.accountMasked && <> <button type="button" className="gz-btn sm" onClick={() => setShowAcct(!showAcct)} aria-pressed={showAcct}>{showAcct ? "Hide account number" : "Show full account number"}</button></>} To upload PAN, Aadhaar or bank proof (cheque, passbook or banking screenshot), open <Link href={`/people/${id}`}>your people record</Link>.{e.accountMasked && !e.bankVerifiedAt && <> <Link className="gz-btn sm" href={`/people/${id}#bank-approval`}>Upload bank proof</Link></>}<ErrorNote error={bank.error} /></>} />
       </>}
       {id && (
         <section className="gz-card">

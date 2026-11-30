@@ -300,6 +300,12 @@ function BankApproval({ d, admin, own }: { d: Detail; admin: boolean; own: boole
     mutationFn: () => api(`/employees/${d.id}/bank/verify`, { method: "POST", body: {} }),
     onSuccess: () => { for (const k of ["employee", "bank-details", "audit"]) qc.invalidateQueries({ queryKey: [k] }); },
   });
+  // The proof is uploaded right here, so neither the employee nor HR has to find the Documents card.
+  const [file, setFile] = useState<File | null>(null);
+  const up = useMutation({
+    mutationFn: async () => api(`/employees/${d.id}/documents`, { method: "POST", body: { kind: "bank_proof", name: file!.name, mime: file!.type, dataBase64: await fileToBase64(file!) } }),
+    onSuccess: () => { setFile(null); for (const k of ["docs", "employee", "bank-details"]) qc.invalidateQueries({ queryKey: [k] }); },
+  });
   return (
     <div id="bank-approval"><Card>
       <div className="row-gap" style={{ justifyContent: "space-between", alignItems: "center" }}>
@@ -308,16 +314,21 @@ function BankApproval({ d, admin, own }: { d: Detail; admin: boolean; own: boole
       </div>
       {d.bankVerifiedAt
         ? <p className="k">Approved by {d.bankVerifiedBy} on {new Date(d.bankVerifiedAt).toLocaleDateString("en-IN")}. Any change to the bank name, account number or IFSC clears this and needs a fresh approval.</p>
-        : <p className="k">{proofs.length ? "Check the proof below against the bank name, account number and IFSC, then approve." : "No proof uploaded yet. Upload a cancelled cheque, passbook front page or banking screenshot under Documents."}</p>}
+        : <p className="k">{proofs.length ? (admin && !own ? "Check the proof below against the bank name, account number and IFSC, then approve." : "Your proof is uploaded. HR will check it against your bank details and approve.") : "No proof uploaded yet. Upload a cancelled cheque, passbook front page or banking screenshot showing the name, account number and IFSC."}</p>}
       {proofs.map((p) => (
         <div key={p.id} className="row-gap" style={{ justifyContent: "space-between", alignItems: "center", padding: "6px 0", borderTop: "1px solid var(--line)" }}>
           <span>{p.name} <span className="k">{new Date(p.createdAt).toLocaleDateString("en-IN")}</span></span>
           <button className="btn" aria-label={`View bank proof ${p.name}`} onClick={() => openAuthed(`/files/${p.id}`).catch(setErr)}>View</button>
         </div>))}
+      {(admin || own) && !d.bankVerifiedAt && (
+        <form onSubmit={(e) => { e.preventDefault(); if (file) up.mutate(); }} className="row-gap" style={{ alignItems: "flex-end", marginTop: 8 }}>
+          <Field label={proofs.length ? "Upload another bank proof" : "Bank proof (cancelled cheque, passbook or banking screenshot)"}><input type="file" required accept="application/pdf,image/png,image/jpeg,image/webp" onChange={(e) => setFile(e.target.files?.[0] ?? null)} /></Field>
+          <button className="btn" disabled={!file || up.isPending}>{up.isPending ? "Uploading…" : "Upload bank proof"}</button>
+        </form>)}
       {admin && !own && !d.bankVerifiedAt && (
         <p><button className="btn p" disabled={!proofs.length || !d.accountMasked || !d.ifsc || m.isPending} onClick={() => m.mutate()}>{m.isPending ? "Approving…" : "Approve bank details"}</button></p>)}
       {admin && own && !d.bankVerifiedAt && <p className="k">Another HR admin must approve your own bank details.</p>}
-      <ErrorNote error={m.error ?? err ?? docs.error} />
+      <ErrorNote error={up.error ?? m.error ?? err ?? docs.error} />
     </Card></div>
   );
 }
