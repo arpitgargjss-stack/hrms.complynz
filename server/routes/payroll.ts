@@ -6,6 +6,7 @@ import { db, schema } from "../db";
 import { scopeFor, canAccess } from "../../shared/hr/access";
 import { computeSalary, overriddenGross, resolveComponents, MAX_MONTHLY_GROSS_PAISE, type ComponentDef, type SalaryOverride, type SalaryResult, type StatutoryRules } from "../../shared/hr/payroll";
 import { buildAdvice, toCsv, type AdviceRow } from "../../shared/hr/bankAdvice";
+import { payrollDrift } from "../../shared/hr/payrollDrift";
 import { paidDaysX2 } from "../../shared/hr/leave";
 import { decryptField, encryptField, safeEqualHex } from "../lib/crypto";
 import { logAudit } from "../lib/audit";
@@ -561,12 +562,21 @@ r.get("/payroll/runs/:id", wrap(async (req, res) => {
   if (!canViewPayroll(req)) deny();
   const { run, slips } = await runDetail(idParam(req));
   const snap = snapshotOf(run);
+  // People this run has missed since it was built (a mid-month joiner added later, or a salary added or changed later).
+  // Imported months were paid outside the HRMS, so they are left alone.
+  const imported = (run.rulesSnapshot as { imported?: boolean } | null)?.imported === true;
+  const inRun = new Set([...slips.map((x) => x.s.employeeId), ...(snap.exceptions ?? []).map((e) => e.employeeId)]);
+  const outOfDate = imported ? [] : payrollDrift({
+    month: run.month, builtAt: snap.builtAt, inRun,
+    employees: await db.select({ id: schema.employees.id, code: schema.employees.code, fullName: schema.employees.fullName, joiningDate: schema.employees.joiningDate, status: schema.employees.status, lastWorkingDay: schema.employees.lastWorkingDay, createdAt: schema.employees.createdAt }).from(schema.employees),
+    comps: await db.select({ employeeId: schema.compensation.employeeId, effectiveFrom: schema.compensation.effectiveFrom, createdAt: schema.compensation.createdAt }).from(schema.compensation),
+  });
   res.json({
     id: run.id, month: run.month, status: run.status, lockedBy: run.lockedBy, lockedAt: run.lockedAt, payslipsReleasedAt: run.payslipsReleasedAt, payslipsReleasedBy: run.payslipsReleasedBy, createdBy: run.createdBy, createdAt: run.createdAt,
     rules: snap.rules, ruleId: snap.ruleId ?? null, ruleSource: snap.ruleSource ?? null, ruleEffectiveFrom: snap.ruleEffectiveFrom, builtAt: snap.builtAt,
     totals: totalsOf(slips.map((x) => x.s.result as SalaryResult)), exceptions: snap.exceptions ?? [],
     payslips: slips.map((x) => { const r0 = x.s.result as SlipResult; return { id: x.s.id, employeeId: x.s.employeeId, code: x.code, name: x.name, paidDays: x.s.paidDays / 2, calendarDays: x.s.calendarDays, netPayPaise: x.s.netPayPaise, grossFullPaise: r0.grossFullPaise, override: r0.meta?.override ?? null, result: x.s.result }; }),
-    overrides: snap.overrides ?? {},
+    overrides: snap.overrides ?? {}, outOfDate,
   });
 }));
 

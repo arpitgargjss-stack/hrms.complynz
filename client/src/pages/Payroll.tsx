@@ -19,6 +19,7 @@ type RunDetail = {
   exceptions: { employeeId: string; code: string; name: string; message: string }[];
   payslips: { id: string; employeeId: string; code: string; name: string; paidDays: number; calendarDays: number; netPayPaise: number; grossFullPaise: number; override: SlipOverride | null }[];
   overrides: Record<string, Omit<SlipOverride, "baseGrossPaise" | "grossPaise">>;
+  outOfDate?: { employeeId: string; code: string; name: string; joiningDate: string; reason: "not_in_run" | "salary_changed"; message: string }[];
 };
 type SlipOverride = { kind: "adjust" | "set"; amountPaise: number; reason: string; by: string; at: string; baseGrossPaise: number; grossPaise: number };
 type Advice = { id: string; runId: string; refNo: string; totalPaise: number; rowCount: number; contentHash: string; signedBy: string | null; signedAt: string | null; createdAt: string };
@@ -279,6 +280,15 @@ function RunDetailView({ id, canRun, history, onDeleted }: { id: string; canRun:
         <div className="note warn" role="alert" style={{ marginTop: 16 }}>
           <strong>{run.exceptions.length} exception{run.exceptions.length > 1 ? "s" : ""}.</strong> These employees have no payslip in this run:
           <ul style={{ margin: "6px 0 0", paddingLeft: 20 }}>{run.exceptions.map((e) => <li key={e.employeeId}>{e.name} ({e.code}): {e.message}</li>)}</ul>
+        </div>
+      )}
+      {(run.outOfDate?.length ?? 0) > 0 && (
+        <div className="note warn" role="alert" style={{ marginTop: 16 }}>
+          <strong>{run.outOfDate!.length} {run.outOfDate!.length > 1 ? "people need" : "person needs"} this run updated.</strong> {draft ? "Joiners and salary changes added after this draft was built are not in it yet:" : "This run is locked, so these changes are not in it:"}
+          <ul style={{ margin: "6px 0 8px", paddingLeft: 20 }}>{run.outOfDate!.map((e) => <li key={e.employeeId}>{e.name} ({e.code}): {e.message}</li>)}</ul>
+          {draft && canRun && <button className="btn p" disabled={recompute.isPending} onClick={() => recompute.mutate()}>{recompute.isPending ? "Updating payroll…" : "Update payroll"}</button>}
+          {draft && canRun && <span className="k"> Recalculates every payslip, paying mid-month joiners only for the days from their joining date. Salary adjustments made with Edit pay are kept.</span>}
+          {!draft && <span className="k">{PAYROLL_UNLOCK_ENABLED && run.status === "locked" ? "Unlock the run below, then use Update payroll to include them." : "Pay the missed amount in next month's run with Edit pay."}</span>}
         </div>
       )}
       <h2 style={{ marginTop: 16 }}>Payslips</h2>
