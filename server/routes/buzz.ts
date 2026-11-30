@@ -1,6 +1,6 @@
 import { Router, type Request } from "express";
 import { z } from "zod";
-import { and, asc, desc, eq, gte, inArray, isNull, lte, ne } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lte, ne } from "drizzle-orm";
 import { db, schema as S } from "../db";
 import { wrap, parse, HttpError } from "./util";
 import { logAudit } from "../lib/audit";
@@ -39,7 +39,7 @@ r.get("/home/today", wrap(async (req, res) => {
       .where(and(eq(S.attendancePunches.employeeId, me), gte(S.attendancePunches.workDate, from))).orderBy(asc(S.attendancePunches.at)),
     db.select().from(S.leaveRequests).where(and(eq(S.leaveRequests.employeeId, me), eq(S.leaveRequests.status, "approved"), gte(S.leaveRequests.toDate, from))),
     db.select({ month: S.payrollRuns.month }).from(S.payslips).innerJoin(S.payrollRuns, eq(S.payslips.runId, S.payrollRuns.id))
-      .where(and(eq(S.payslips.employeeId, me), inArray(S.payrollRuns.status, ["locked", "paid"]))).orderBy(desc(S.payrollRuns.month)).limit(1),
+      .where(and(eq(S.payslips.employeeId, me), inArray(S.payrollRuns.status, ["locked", "paid"]), isNotNull(S.payrollRuns.payslipsReleasedAt))).orderBy(desc(S.payrollRuns.month)).limit(1),
     db.select({ amountPaise: S.reimbClaims.amountPaise, status: S.reimbClaims.status }).from(S.reimbClaims).where(and(eq(S.reimbClaims.employeeId, me), inArray(S.reimbClaims.status, ["approved", "paid"]))).orderBy(desc(S.reimbClaims.createdAt)).limit(1),
     db.select({ id: S.employees.id, fullName: S.employees.fullName, photoFileId: S.employees.photoFileId, joiningDate: S.employees.joiningDate, departmentId: S.employees.departmentId })
       .from(S.employees).where(and(ne(S.employees.status, "exited"), gte(S.employees.joiningDate, addDays(today, -14)), lte(S.employees.joiningDate, today), ne(S.employees.id, me))),

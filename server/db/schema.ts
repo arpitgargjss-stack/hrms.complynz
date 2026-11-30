@@ -81,6 +81,8 @@ export const payrollRuns = pgTable("hr_payroll_runs", {
   id: id(), month: text("month").notNull().unique(), // YYYY-MM
   status: text("status").notNull().default("draft"), // draft | locked | paid
   rulesSnapshot: jsonb("rules_snapshot").notNull(), lockedBy: text("locked_by"), lockedAt: timestamp("locked_at", { withTimezone: true }),
+  // Employees see this run's payslips only after an admin releases them (set by "Release payslips").
+  payslipsReleasedAt: timestamp("payslips_released_at", { withTimezone: true }), payslipsReleasedBy: text("payslips_released_by"),
   createdBy: text("created_by").notNull(), createdAt: created(),
 });
 export const payslips = pgTable("hr_payslips", {

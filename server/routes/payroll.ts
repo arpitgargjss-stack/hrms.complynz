@@ -1,7 +1,7 @@
 import { defaultStampUri } from "../lib/signatureMarks";
 import { Router, type Request } from "express";
 import { z } from "zod";
-import { and, asc, desc, eq, gte, inArray, lt, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, lt, lte, sql } from "drizzle-orm";
 import { db, schema } from "../db";
 import { scopeFor, canAccess } from "../../shared/hr/access";
 import { computeSalary, overriddenGross, resolveComponents, MAX_MONTHLY_GROSS_PAISE, type ComponentDef, type SalaryOverride, type SalaryResult, type StatutoryRules } from "../../shared/hr/payroll";
@@ -140,7 +140,7 @@ r.get("/payroll/overview", wrap(async (req, res) => {
       const run = runs.find((x) => x.month === m);
       const a = run ? by.get(run.id) : undefined;
       const imported = !!run && (run.rulesSnapshot as { imported?: boolean } | null)?.imported === true;
-      return { month: m, status: run ? (imported ? "imported" : run.status) : "none", runId: run?.id ?? null, payslips: a?.n ?? 0, netPayPaise: Number(a?.net ?? 0) };
+      return { month: m, status: run ? (imported ? "imported" : run.status) : "none", runId: run?.id ?? null, payslips: a?.n ?? 0, netPayPaise: Number(a?.net ?? 0), released: !!run?.payslipsReleasedAt };
     }),
   });
 }));
@@ -554,7 +554,7 @@ r.get("/payroll/runs", wrap(async (req, res) => {
   const runs = await db.select().from(schema.payrollRuns).orderBy(desc(schema.payrollRuns.month));
   const agg = await db.select({ runId: schema.payslips.runId, n: sql<number>`count(*)::int`, net: sql<number>`coalesce(sum(${schema.payslips.netPayPaise}),0)::bigint` }).from(schema.payslips).groupBy(schema.payslips.runId);
   const by = new Map(agg.map((a) => [a.runId, a]));
-  res.json(runs.map((x) => ({ id: x.id, month: x.month, status: x.status, lockedAt: x.lockedAt, lockedBy: x.lockedBy, createdAt: x.createdAt, headcount: by.get(x.id)?.n ?? 0, netPayPaise: Number(by.get(x.id)?.net ?? 0), exceptionCount: snapshotOf(x).exceptions?.length ?? 0 })));
+  res.json(runs.map((x) => ({ id: x.id, month: x.month, status: x.status, lockedAt: x.lockedAt, lockedBy: x.lockedBy, payslipsReleasedAt: x.payslipsReleasedAt, payslipsReleasedBy: x.payslipsReleasedBy, createdAt: x.createdAt, headcount: by.get(x.id)?.n ?? 0, netPayPaise: Number(by.get(x.id)?.net ?? 0), exceptionCount: snapshotOf(x).exceptions?.length ?? 0 })));
 }));
 
 r.get("/payroll/runs/:id", wrap(async (req, res) => {
@@ -562,7 +562,7 @@ r.get("/payroll/runs/:id", wrap(async (req, res) => {
   const { run, slips } = await runDetail(idParam(req));
   const snap = snapshotOf(run);
   res.json({
-    id: run.id, month: run.month, status: run.status, lockedBy: run.lockedBy, lockedAt: run.lockedAt, createdBy: run.createdBy, createdAt: run.createdAt,
+    id: run.id, month: run.month, status: run.status, lockedBy: run.lockedBy, lockedAt: run.lockedAt, payslipsReleasedAt: run.payslipsReleasedAt, payslipsReleasedBy: run.payslipsReleasedBy, createdBy: run.createdBy, createdAt: run.createdAt,
     rules: snap.rules, ruleId: snap.ruleId ?? null, ruleSource: snap.ruleSource ?? null, ruleEffectiveFrom: snap.ruleEffectiveFrom, builtAt: snap.builtAt,
     totals: totalsOf(slips.map((x) => x.s.result as SalaryResult)), exceptions: snap.exceptions ?? [],
     payslips: slips.map((x) => { const r0 = x.s.result as SlipResult; return { id: x.s.id, employeeId: x.s.employeeId, code: x.code, name: x.name, paidDays: x.s.paidDays / 2, calendarDays: x.s.calendarDays, netPayPaise: x.s.netPayPaise, grossFullPaise: r0.grossFullPaise, override: r0.meta?.override ?? null, result: x.s.result }; }),
@@ -596,6 +596,29 @@ r.post("/payroll/runs/:id/lock", wrap(async (req, res) => {
   res.json({ ok: true, ...out });
 }));
 
+/**
+ * Release a locked (or paid / imported) run's payslips to employees. Until this is done, employees cannot list,
+ * view or download payslips for the month; payroll admins still can. Release is one-way.
+ */
+r.post("/payroll/runs/:id/release", wrap(async (req, res) => {
+  if (!canRunPayroll(req)) deny();
+  const id = idParam(req);
+  const a = actorOf(req);
+  const out = await db.transaction(async (tx) => {
+    const [run] = await tx.select().from(schema.payrollRuns).where(eq(schema.payrollRuns.id, id)).for("update");
+    if (!run) throw new HttpError(404, "Payroll run not found");
+    if (run.status === "draft") throw new HttpError(409, "Lock the run before releasing its payslips");
+    if (run.payslipsReleasedAt) throw new HttpError(409, `Payslips for ${run.month} were already released`);
+    const [{ n }] = await tx.select({ n: sql<number>`count(*)::int` }).from(schema.payslips).where(eq(schema.payslips.runId, id));
+    if (!n) throw new HttpError(400, "Run has no payslips");
+    const at = new Date();
+    await tx.update(schema.payrollRuns).set({ payslipsReleasedAt: at, payslipsReleasedBy: a.email }).where(eq(schema.payrollRuns.id, id));
+    return { month: run.month, payslips: n, releasedAt: at };
+  });
+  await logAudit(a.email, "payroll.payslips.release", "payroll_run", id, { month: out.month, payslips: out.payslips });
+  res.json({ ok: true, ...out });
+}));
+
 // ---- TEMP: payroll unlock (testing only). Remove this whole block with shared/hr/payrollTesting.ts. ----
 /**
  * Put a locked run back to draft so it can be recomputed or deleted. HR admin / super admin only.
@@ -618,8 +641,8 @@ r.post("/payroll/runs/:id/unlock", wrap(async (req, res) => {
     if (advs.length) await tx.delete(schema.bankAdvices).where(eq(schema.bankAdvices.runId, id));
     const claims = await tx.update(schema.reimbClaims).set({ status: "approved", paidInRunId: null })
       .where(and(eq(schema.reimbClaims.paidInRunId, id), eq(schema.reimbClaims.status, "paid"))).returning({ id: schema.reimbClaims.id });
-    await tx.update(schema.payrollRuns).set({ status: "draft", lockedBy: null, lockedAt: null }).where(eq(schema.payrollRuns.id, id));
-    return { month: run.month, previouslyLockedBy: run.lockedBy, previouslyLockedAt: run.lockedAt, bankAdvicesRemoved: advs.map((x) => x.refNo), claimsReopened: claims.length };
+    await tx.update(schema.payrollRuns).set({ status: "draft", lockedBy: null, lockedAt: null, payslipsReleasedAt: null, payslipsReleasedBy: null }).where(eq(schema.payrollRuns.id, id));
+    return { month: run.month, previouslyLockedBy: run.lockedBy, previouslyLockedAt: run.lockedAt, payslipsWereReleased: !!run.payslipsReleasedAt, bankAdvicesRemoved: advs.map((x) => x.refNo), claimsReopened: claims.length };
   });
   await logAudit(a.email, "payroll.run.unlock", "payroll_run", id, out);
   res.json({ ok: true, ...out });
@@ -633,7 +656,7 @@ async function loadSlip(req: Request) {
   const [row] = await db.select({ s: schema.payslips, run: schema.payrollRuns }).from(schema.payslips).innerJoin(schema.payrollRuns, eq(schema.payslips.runId, schema.payrollRuns.id)).where(eq(schema.payslips.id, id)).limit(1);
   if (!row) throw new HttpError(404, "Payslip not found");
   if (!canAccess(scopeFor(a.roles, "comp.read"), a, row.s.employeeId)) throw new HttpError(404, "Payslip not found");
-  if (row.run.status === "draft" && !canViewPayroll(req)) throw new HttpError(404, "Payslip not found"); // drafts are not visible to employees
+  if (!canViewPayroll(req) && (row.run.status === "draft" || !row.run.payslipsReleasedAt)) throw new HttpError(404, "Payslip not found"); // employees see payslips only once released
   if (a.employeeId !== row.s.employeeId) await logAudit(a.email, "payslip.read", "payslip", id, { employeeId: row.s.employeeId });
   return row;
 }
@@ -642,7 +665,7 @@ r.get("/me/payslips", wrap(async (req, res) => {
   const a = actorOf(req);
   if (!a.employeeId) return res.json([]);
   const rows = await db.select({ s: schema.payslips, run: schema.payrollRuns }).from(schema.payslips).innerJoin(schema.payrollRuns, eq(schema.payslips.runId, schema.payrollRuns.id))
-    .where(and(eq(schema.payslips.employeeId, a.employeeId), inArray(schema.payrollRuns.status, ["locked", "paid"]))).orderBy(desc(schema.payrollRuns.month));
+    .where(and(eq(schema.payslips.employeeId, a.employeeId), inArray(schema.payrollRuns.status, ["locked", "paid"]), isNotNull(schema.payrollRuns.payslipsReleasedAt))).orderBy(desc(schema.payrollRuns.month));
   res.json(rows.map((x) => ({ id: x.s.id, month: x.run.month, paidDays: x.s.paidDays / 2, calendarDays: x.s.calendarDays, netPayPaise: x.s.netPayPaise })));
 }));
 

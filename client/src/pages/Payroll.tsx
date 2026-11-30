@@ -12,10 +12,10 @@ import { Card, Chip, ErrorNote, Field, Page, inr } from "../lib/ui";
 import { RULE_PRESETS, TEMPLATE_PRESETS, isPresetRow } from "../../../shared/hr/presets";
 
 type Me = { email: string; employeeId: string | null; roles: string[] };
-type RunRow = { id: string; month: string; status: string; lockedAt: string | null; lockedBy: string | null; headcount: number; netPayPaise: number; exceptionCount: number };
+type RunRow = { id: string; month: string; status: string; lockedAt: string | null; lockedBy: string | null; payslipsReleasedAt: string | null; payslipsReleasedBy: string | null; headcount: number; netPayPaise: number; exceptionCount: number };
 type Totals = { headcount: number; grossPaidPaise: number; deductionsPaise: number; reimbursementsPaise: number; netPayPaise: number; employerContributionsPaise: number };
 type RunDetail = {
-  id: string; month: string; status: string; lockedBy: string | null; lockedAt: string | null; ruleId: string | null; ruleSource: string | null; ruleEffectiveFrom: string; totals: Totals;
+  id: string; month: string; status: string; lockedBy: string | null; lockedAt: string | null; payslipsReleasedAt: string | null; payslipsReleasedBy: string | null; ruleId: string | null; ruleSource: string | null; ruleEffectiveFrom: string; totals: Totals;
   exceptions: { employeeId: string; code: string; name: string; message: string }[];
   payslips: { id: string; employeeId: string; code: string; name: string; paidDays: number; calendarDays: number; netPayPaise: number; grossFullPaise: number; override: SlipOverride | null }[];
   overrides: Record<string, Omit<SlipOverride, "baseGrossPaise" | "grossPaise">>;
@@ -236,9 +236,9 @@ function Runs({ canRun }: { canRun: boolean }) {
         <h2>Payroll runs</h2>
         <ErrorNote error={runs.error} />
         {runs.isLoading ? <p>Loading…</p> : !runs.data?.length ? <p className="k">No runs yet.</p> : (
-          <div style={tableWrap}><table className="t"><thead><tr><th>Month</th><th>Status</th><th>Headcount</th><th>Net pay</th><th>Exceptions</th><th></th></tr></thead><tbody>
+          <div style={tableWrap}><table className="t"><thead><tr><th>Month</th><th>Status</th><th>Payslips</th><th>Headcount</th><th>Net pay</th><th>Exceptions</th><th></th></tr></thead><tbody>
             {runs.data.map((r) => (
-              <tr key={r.id}><td>{monthLabel(r.month)}</td><td><Chip tone={statusTone(r.status)}>{r.status}</Chip></td><td>{r.headcount}</td><td>{inr(r.netPayPaise)}</td>
+              <tr key={r.id}><td>{monthLabel(r.month)}</td><td><Chip tone={statusTone(r.status)}>{r.status}</Chip></td><td>{r.status === "draft" ? <span className="k">Not ready</span> : r.payslipsReleasedAt ? <Chip tone="ok">Released</Chip> : <Chip tone="warn">Not released</Chip>}</td><td>{r.headcount}</td><td>{inr(r.netPayPaise)}</td>
                 <td>{r.exceptionCount ? <Chip tone="bad">{r.exceptionCount}</Chip> : <Chip tone="ok">None</Chip>}</td>
                 <td><button className="btn" onClick={() => setOpenId(openId === r.id ? null : r.id)}>{openId === r.id ? "Close" : "Open"}</button></td></tr>
             ))}
@@ -262,6 +262,7 @@ function RunDetailView({ id, canRun, history, onDeleted }: { id: string; canRun:
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["payroll-runs"] }); qc.invalidateQueries({ queryKey: ["payroll-rules"] }); qc.invalidateQueries({ queryKey: ["payroll-overview"] }); qc.removeQueries({ queryKey: ["payroll-run", id] }); onDeleted(); },
   });
   const lock = useMutation({ mutationFn: (acknowledgeExceptions: boolean) => api(`/payroll/runs/${id}/lock`, { body: { acknowledgeExceptions } }), onSuccess: refresh });
+  const release = useMutation({ mutationFn: () => api<{ payslips: number }>(`/payroll/runs/${id}/release`, { method: "POST", body: {} }), onSuccess: () => { refresh(); qc.invalidateQueries({ queryKey: ["payroll-overview"] }); } });
   if (d.isLoading) return <Card><p>Loading…</p></Card>;
   if (d.error || !d.data) return <ErrorNote error={d.error} />;
   const run = d.data, hasExc = run.exceptions.length > 0, draft = run.status === "draft";
@@ -269,7 +270,7 @@ function RunDetailView({ id, canRun, history, onDeleted }: { id: string; canRun:
   return (
     <Card>
       <div className="pagehead"><h2 style={{ margin: 0 }}>{monthLabel(run.month)} <Chip tone={statusTone(run.status)}>{run.status}</Chip></h2>
-        <span className="k">Rules effective {run.ruleEffectiveFrom}{run.ruleSource ? ` (${run.ruleSource.length > 50 ? run.ruleSource.slice(0, 50) + "…" : run.ruleSource})` : ""}{run.lockedAt ? ` · locked ${new Date(run.lockedAt).toLocaleDateString()} by ${run.lockedBy}` : ""}</span></div>
+        <span className="k">Rules effective {run.ruleEffectiveFrom}{run.ruleSource ? ` (${run.ruleSource.length > 50 ? run.ruleSource.slice(0, 50) + "…" : run.ruleSource})` : ""}{run.lockedAt ? ` · locked ${new Date(run.lockedAt).toLocaleDateString()} by ${run.lockedBy}` : ""}{run.payslipsReleasedAt ? ` · payslips released ${new Date(run.payslipsReleasedAt).toLocaleDateString()} by ${run.payslipsReleasedBy}` : ""}</span></div>
       <div className="grid">
         {([["Headcount", String(t.headcount)], ["Gross paid", inr(t.grossPaidPaise)], ["Deductions", inr(t.deductionsPaise)], ["Reimbursements", inr(t.reimbursementsPaise)], ["Net pay", inr(t.netPayPaise)], ["Employer contributions", inr(t.employerContributionsPaise)]] as const).map(([k, v]) =>
           <div key={k}><div className="k">{k}</div><div style={{ fontSize: 20, fontWeight: 600 }}>{v}</div></div>)}
@@ -317,10 +318,32 @@ function RunDetailView({ id, canRun, history, onDeleted }: { id: string; canRun:
         </div>
       )}
       <ErrorNote error={recompute.error} /><ErrorNote error={lock.error} />
-      {lock.isSuccess && <div className="note ok">Run locked. You can now generate the bank advice.</div>}
+      {lock.isSuccess && <div className="note ok">Run locked. You can now generate the bank advice. Employees will not see their payslips until you release them below.</div>}
+      {!draft && <ReleasePayslips run={run} canRun={canRun} release={release} />}
       {/* TEMP: payroll unlock (testing only) */}
       {PAYROLL_UNLOCK_ENABLED && run.status === "locked" && <UnlockRun id={id} month={run.month} onDone={() => { lock.reset(); refresh(); qc.invalidateQueries({ queryKey: ["bank-advices"] }); qc.invalidateQueries({ queryKey: ["payroll-overview"] }); }} />}
     </Card>
+  );
+}
+
+/** The step after locking: payslips stay hidden from employees until an admin releases them. */
+function ReleasePayslips({ run, canRun, release }: { run: RunDetail; canRun: boolean; release: { mutate: () => void; isPending: boolean; isSuccess: boolean; error: unknown } }) {
+  if (run.payslipsReleasedAt) {
+    return <div className="note ok" style={{ marginTop: 16 }}><strong>Payslips released.</strong> Employees can view and download their {monthLabel(run.month)} payslip under My payslips (released {new Date(run.payslipsReleasedAt).toLocaleString()} by {run.payslipsReleasedBy}).</div>;
+  }
+  return (
+    <div className="note warn" style={{ marginTop: 16 }}>
+      <strong>Payslips not released.</strong> Employees cannot see or download their {monthLabel(run.month)} payslips yet.
+      {canRun ? (
+        <div className="row-gap" style={{ marginTop: 10 }}>
+          <button className="btn p" disabled={release.isPending || !run.payslips.length}
+            onClick={() => { if (confirm(`Release ${run.payslips.length} payslip(s) for ${monthLabel(run.month)}? Employees will be able to view and download them right away. This cannot be undone.`)) release.mutate(); }}>
+            {release.isPending ? "Releasing…" : "Release payslips"}
+          </button>
+        </div>
+      ) : <span> A payroll admin can release them.</span>}
+      <ErrorNote error={release.error} />
+    </div>
   );
 }
 
