@@ -99,6 +99,8 @@ export const bankAdvices = pgTable("hr_bank_advices", {
   id: id(), runId: uuid("run_id").notNull().references(() => payrollRuns.id), refNo: text("ref_no").notNull().unique(),
   totalPaise: integer("total_paise").notNull(), rowCount: integer("row_count").notNull(), contentHash: text("content_hash").notNull(),
   signedBy: text("signed_by"), signedAt: timestamp("signed_at", { withTimezone: true }), pdfFileId: uuid("pdf_file_id"),
+  /** The signatory chosen to sign this advice (hr_signatories.email). Null: any registered signatory may sign. */
+  signatoryEmail: text("signatory_email"),
   rows: jsonb("rows").notNull(), createdBy: text("created_by").notNull(), createdAt: created(),
 });
 /** The company's own salary (debit) account, printed on bank advices. A new row per change; the latest row is current. The account number is encrypted. */

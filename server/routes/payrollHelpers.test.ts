@@ -42,3 +42,10 @@ test("letters and compliance templates carry the Complynz logo", () => {
   }
   assert.match(renderComplianceTemplate("posh_ic", {}, { year: "2026" } as unknown as Parameters<typeof renderComplianceTemplate>[2]) ?? "", LOGO_IMG);
 });
+
+test("an unsigned bank advice names the chosen signatory under the signature space", () => {
+  const base = { company: "Acme Private Limited", refNo: "BA/2026-11/001", month: "2026-11", date: "2026-11-22", to: { bank: "ICICI Bank", branch: "Sector 18", city: "Noida", debitAccount: "001234567890" },
+    rows: [{ srNo: 1, name: "Asha Verma", bankName: "HDFC Bank", accountNo: "50100000000001", ifsc: "HDFC0000001", amountPaise: 8500000 }], totalPaise: 8500000, signed: null };
+  assert.match(renderAdviceHtml({ ...base, signer: { name: "Ravi Kumar", designation: "Director" } }), /<p>Ravi Kumar<br>Director<br>Authorised signatory<\/p>/);
+  assert.match(renderAdviceHtml(base), /<p>Authorised signatory<\/p>/);
+});

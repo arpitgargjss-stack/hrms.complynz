@@ -1,0 +1,1 @@
+ALTER TABLE "hr_bank_advices" ADD COLUMN "signatory_email" text;

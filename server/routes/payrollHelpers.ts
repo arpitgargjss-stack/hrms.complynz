@@ -178,6 +178,8 @@ export interface AdviceView {
   to: { bank: string; branch: string; city: string; debitAccount: string; ifsc?: string };
   rows: AdviceRow[]; totalPaise: Paise;
   signed: { name: string; designation: string; at: string; signatureUri: string | null; stampUri: string | null } | null;
+  /** Before signing: the signatory chosen to sign, printed under the signature space. */
+  signer?: { name: string; designation: string } | null;
 }
 export function renderAdviceHtml(v: AdviceView): string {
   const rows = v.rows.map((r) => `<tr><td>${esc(r.srNo)}</td><td>${esc(r.name)}</td><td>${esc(r.bankName)}</td><td>${esc(r.accountNo)}</td><td>${esc(r.ifsc)}</td><td class="n">${money(r.amountPaise)}</td></tr>`).join("");
@@ -193,7 +195,7 @@ export function renderAdviceHtml(v: AdviceView): string {
 <p><b>Total in words:</b> ${esc(amountInWords(v.totalPaise))}</p>
 <p>Thanking you,<br>For ${esc(v.company)}</p>
 <div style="display:flex;gap:40px;align-items:flex-end;margin-top:12px;min-height:90px">${v.signed ? `<div>${v.signed.signatureUri ? img(v.signed.signatureUri, "Signature") : `<span style="font-family:${CURSIVE_STACK.replace(/"/g, "&quot;")};font-size:30px;color:#1d2a5b;line-height:1.1">${esc(v.signed.name)}</span>`}</div><div>${img(v.signed.stampUri, "Company stamp")}</div>` : `<div class="muted">Not yet signed. Signature and stamp are added when the authorised signatory signs this advice.</div>`}</div>
-${v.signed ? `<p>${esc(v.signed.name)}<br>${esc(v.signed.designation)}<br><span class="muted">Signed electronically on ${esc(v.signed.at)}</span></p>` : `<p>Authorised signatory</p>`}
+${v.signed ? `<p>${esc(v.signed.name)}<br>${esc(v.signed.designation)}<br><span class="muted">Signed electronically on ${esc(v.signed.at)}</span></p>` : (v.signer ? `<p>${esc(v.signer.name)}<br>${esc(v.signer.designation)}<br>Authorised signatory</p>` : `<p>Authorised signatory</p>`)}
 <p class="muted">Contains full bank account numbers. Handle as confidential.</p>
 <p class="noprint"><button onclick="window.print()">Print / Save as PDF</button></p>
 </div></body></html>`;
