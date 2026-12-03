@@ -1,4 +1,5 @@
 import { CURSIVE_STACK } from "../lib/signatureMarksHtml";
+import { BRAND_BLUE, logoImg } from "../lib/brandLogo";
 import { z } from "zod";
 import { amountInWords, formatINR, type Paise } from "../../shared/hr/money";
 import { leaveDaysX2, type CalendarSettings, type Holiday } from "../../shared/hr/leave";
@@ -138,7 +139,7 @@ const BASE_CSS = `*{box-sizing:border-box}body{font-family:Arial,Helvetica,sans-
 .sheet{max-width:780px;margin:0 auto}h1{font-size:20px;margin:0}h2{font-size:14px;margin:18px 0 6px;text-transform:uppercase;letter-spacing:.04em;color:#444}
 table{width:100%;border-collapse:collapse}th,td{border:1px solid #bbb;padding:6px 8px;text-align:left;vertical-align:top}th{background:#f1f1f1}
 td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}.meta td{border:none;padding:2px 8px 2px 0}.muted{color:#666;font-size:12px}
-.head{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #111;padding-bottom:10px;margin-bottom:12px}
+.head{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:2px solid ${BRAND_BLUE};padding-bottom:10px;margin-bottom:12px}.head img{display:block;margin-bottom:8px}
 .tot td{font-weight:bold;background:#fafafa}@media print{body{padding:0}.noprint{display:none}}`;
 
 export interface PayslipView {
@@ -153,7 +154,7 @@ export function renderPayslipHtml(v: PayslipView): string {
   const empl = r.employerContributions ?? [];
   const paidDays = v.paidDaysX2 / 2;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Payslip ${esc(monthLabel(v.month))} ${esc(e.code)}</title><style>${BASE_CSS}</style></head><body><div class="sheet">
-<div class="head"><div><h1>${esc(v.company)}</h1><div class="muted">Payslip for ${esc(monthLabel(v.month))}</div></div><div class="muted" style="text-align:right">Confidential</div></div>
+<div class="head"><div>${logoImg(34)}<h1>${esc(v.company)}</h1><div class="muted">Payslip for ${esc(monthLabel(v.month))}</div></div><div class="muted" style="text-align:right">Confidential</div></div>
 <table class="meta"><tr><td><b>Employee</b></td><td>${esc(e.name)}</td><td><b>Employee code</b></td><td>${esc(e.code)}</td></tr>
 <tr><td><b>Designation</b></td><td>${esc(e.designation ?? "-")}</td><td><b>Department</b></td><td>${esc(e.department ?? "-")}</td></tr>
 <tr><td><b>Date of joining</b></td><td>${esc(e.joiningDate)}</td><td><b>PAN</b></td><td>${esc(e.panMasked ?? "-")}</td></tr>
@@ -182,7 +183,7 @@ export function renderAdviceHtml(v: AdviceView): string {
   const rows = v.rows.map((r) => `<tr><td>${esc(r.srNo)}</td><td>${esc(r.name)}</td><td>${esc(r.bankName)}</td><td>${esc(r.accountNo)}</td><td>${esc(r.ifsc)}</td><td class="n">${money(r.amountPaise)}</td></tr>`).join("");
   const img = (uri: string | null, alt: string) => (uri && /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(uri) ? `<img alt="${esc(alt)}" src="${uri}" style="max-height:80px;max-width:200px">` : "");
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Bank advice ${esc(v.refNo)}</title><style>${BASE_CSS}</style></head><body><div class="sheet">
-<div class="head"><div><h1>${esc(v.company)}</h1></div><div style="text-align:right"><div>Ref: <b>${esc(v.refNo)}</b></div><div>Date: ${esc(v.date)}</div></div></div>
+<div class="head"><div>${logoImg(34)}<h1>${esc(v.company)}</h1></div><div style="text-align:right"><div>Ref: <b>${esc(v.refNo)}</b></div><div>Date: ${esc(v.date)}</div></div></div>
 <p>To,<br>The Manager<br>${esc(v.to.bank)}<br>${esc(v.to.branch)}<br>${esc(v.to.city)}${v.to.ifsc ? `<br>IFSC: ${esc(v.to.ifsc)}` : ""}</p>
 <p><b>Subject: Salary payment for ${esc(monthLabel(v.month))}</b></p>
 <p>Dear Sir or Madam,</p>
