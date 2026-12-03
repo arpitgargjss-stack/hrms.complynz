@@ -697,7 +697,7 @@ r.get("/payslips/:id/html", wrap(async (req, res) => {
     employee: { name: e.emp.fullName, code: e.emp.code, designation: e.des, department: e.dep, joiningDate: e.emp.joiningDate, panMasked: safeDecrypt(e.emp.panEnc), bankName: e.emp.bankName, accountMasked: safeDecrypt(e.emp.accountEnc) },
     paidDaysX2: s.paidDays, calendarDays: s.calendarDays, result: s.result as SalaryResult,
   });
-  res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'");
+  res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'unsafe-inline'");
   res.type("html").send(html);
 }));
 
