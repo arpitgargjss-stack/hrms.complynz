@@ -832,13 +832,21 @@ const CHANGED = "Payroll or bank details changed since this advice was generated
 
 const advicePublic = (adv: typeof schema.bankAdvices.$inferSelect) => ({
   id: adv.id, runId: adv.runId, refNo: adv.refNo, totalPaise: adv.totalPaise, rowCount: adv.rowCount, contentHash: adv.contentHash,
-  signedBy: adv.signedBy, signedAt: adv.signedAt, createdBy: adv.createdBy, createdAt: adv.createdAt,
+  signedBy: adv.signedBy, signedAt: adv.signedAt, signatoryEmail: adv.signatoryEmail, createdBy: adv.createdBy, createdAt: adv.createdAt,
 });
+/** A signatory email chosen for an advice must be a registered signatory. */
+async function chosenSignatory(email: string | null | undefined): Promise<string | null> {
+  if (!email) return null;
+  const [sg] = await db.select({ email: schema.signatories.email }).from(schema.signatories).where(eq(schema.signatories.email, email.toLowerCase())).limit(1);
+  if (!sg) throw new HttpError(400, "That person is not a registered signatory");
+  return sg.email;
+}
 
 r.post("/payroll/runs/:id/bank-advice", wrap(async (req, res) => {
   if (!canViewPayroll(req)) deny();
   const [run] = await db.select().from(schema.payrollRuns).where(eq(schema.payrollRuns.id, idParam(req))).limit(1);
   if (!run) throw new HttpError(404, "Payroll run not found");
+  const body = parse(z.object({ signatoryEmail: z.string().email().max(200).nullable().optional() }), req.body ?? {});
   if (run.status === "draft") throw new HttpError(409, "Lock the payroll run before generating a bank advice");
   if ((run.rulesSnapshot as { imported?: boolean } | null)?.imported === true) throw new HttpError(409, "This month was imported as already paid, so it has no bank advice");
   const existing = await db.select().from(schema.bankAdvices).where(eq(schema.bankAdvices.runId, run.id));
@@ -851,10 +859,11 @@ r.post("/payroll/runs/:id/bank-advice", wrap(async (req, res) => {
     return res.status(400).json({ error: `${n} ${n === 1 ? "employee has" : "employees have"} invalid bank details. Fix them and generate again.`, rows: invalid, skipped });
   }
   if (!built.rows.length) throw new HttpError(400, "No payable rows");
+  const signatoryEmail = await chosenSignatory(body.signatoryEmail);
   const [adv] = await db.insert(schema.bankAdvices).values({
-    runId: run.id, refNo, totalPaise: built.totalPaise, rowCount: built.rows.length, contentHash: built.contentHash, rows: maskedRows(built.rows), createdBy: actorOf(req).email,
+    runId: run.id, refNo, signatoryEmail, totalPaise: built.totalPaise, rowCount: built.rows.length, contentHash: built.contentHash, rows: maskedRows(built.rows), createdBy: actorOf(req).email,
   }).returning();
-  await logAudit(actorOf(req).email, "bank_advice.create", "bank_advice", adv.id, { refNo, totalPaise: built.totalPaise, rows: built.rows.length });
+  await logAudit(actorOf(req).email, "bank_advice.create", "bank_advice", adv.id, { refNo, totalPaise: built.totalPaise, rows: built.rows.length, signatoryEmail });
   res.status(201).json({ ...advicePublic(adv), rows: adv.rows, skipped, totalFormatted: built.totalFormatted, totalWords: built.totalWords });
 }));
 
@@ -869,6 +878,19 @@ r.get("/bank-advices/:id", wrap(async (req, res) => {
   const { adv, run } = await loadAdvice(req);
   const intact = !!(await verifiedRows(adv, run));
   res.json({ ...advicePublic(adv), month: run.month, rows: adv.rows, integrity: intact ? "ok" : "changed" });
+}));
+
+/** Choose, or clear, who signs an advice that is not yet signed. */
+r.put("/bank-advices/:id/signatory", wrap(async (req, res) => {
+  if (!canViewPayroll(req)) deny();
+  const b = parse(z.object({ signatoryEmail: z.string().email().max(200).nullable() }), req.body);
+  const { adv } = await loadAdvice(req);
+  if (adv.signedAt) throw new HttpError(409, "This advice is already signed");
+  const signatoryEmail = await chosenSignatory(b.signatoryEmail);
+  const upd = await db.update(schema.bankAdvices).set({ signatoryEmail }).where(and(eq(schema.bankAdvices.id, adv.id), sql`${schema.bankAdvices.signedAt} is null`)).returning();
+  if (!upd.length) throw new HttpError(409, "This advice is already signed");
+  await logAudit(actorOf(req).email, "bank_advice.signatory", "bank_advice", adv.id, { from: adv.signatoryEmail, to: signatoryEmail });
+  res.json(advicePublic(upd[0]));
 }));
 
 async function dataUri(fileId: string | null): Promise<string | null> {
@@ -888,6 +910,11 @@ r.get("/bank-advices/:id/html", wrap(async (req, res) => {
   }), req.query);
   const cb = await companyBankRow(); // saved in Configuration → Company; anything typed on the advice wins
   let signed: Parameters<typeof renderAdviceHtml>[0]["signed"] = null;
+  let signer: Parameters<typeof renderAdviceHtml>[0]["signer"] = null;
+  if (!adv.signedAt && adv.signatoryEmail) {
+    const [sg] = await db.select().from(schema.signatories).where(eq(schema.signatories.email, adv.signatoryEmail)).limit(1);
+    if (sg) signer = { name: sg.displayName, designation: sg.designation };
+  }
   if (adv.signedBy && adv.signedAt) {
     const [sg] = await db.select().from(schema.signatories).where(eq(schema.signatories.email, adv.signedBy)).limit(1);
     signed = { name: sg?.displayName ?? adv.signedBy, designation: sg?.designation ?? "", at: adv.signedAt.toISOString(), signatureUri: await dataUri(sg?.signatureFileId ?? null), stampUri: (await dataUri(sg?.stampFileId ?? null)) ?? defaultStampUri() }; // no stamp uploaded: the company stamp
@@ -897,7 +924,7 @@ r.get("/bank-advices/:id/html", wrap(async (req, res) => {
   res.type("html").send(renderAdviceHtml({
     company: COMPANY, refNo: adv.refNo, month: run.month, date: q.date ?? todayIst(),
     to: { bank: q.bank ?? cb?.bankName ?? "[Bank name]", branch: q.branch ?? (cb?.branch || "[Branch]"), city: q.city ?? (cb?.city || "[City]"),
-      debitAccount: q.debitAccount ?? savedAccount(cb) ?? "[Company account number]", ifsc: q.ifsc ?? (cb?.ifsc || undefined) }, rows, totalPaise: adv.totalPaise, signed,
+      debitAccount: q.debitAccount ?? savedAccount(cb) ?? "[Company account number]", ifsc: q.ifsc ?? (cb?.ifsc || undefined) }, rows, totalPaise: adv.totalPaise, signed, signer,
   }));
 }));
 
@@ -918,6 +945,7 @@ r.post("/bank-advices/:id/sign", wrap(async (req, res) => {
   if (run.status === "draft") throw new HttpError(409, "Payroll run is not locked");
   const [me] = await db.select().from(schema.signatories).where(eq(schema.signatories.email, a.email)).limit(1);
   if (!me) throw new HttpError(403, "You are not a registered signatory");
+  if (adv.signatoryEmail && adv.signatoryEmail !== me.email) throw new HttpError(403, `This advice is to be signed by ${adv.signatoryEmail}. Ask HR to change the signatory if you should sign it.`);
   // No signature image is fine: the advice then shows the signatory's name in handwriting-style script.
   const rows = await verifiedRows(adv, run);
   if (!rows) throw new HttpError(409, CHANGED);

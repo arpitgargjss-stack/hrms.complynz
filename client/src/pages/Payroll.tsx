@@ -22,7 +22,7 @@ type RunDetail = {
   outOfDate?: { employeeId: string; code: string; name: string; joiningDate: string; reason: "not_in_run" | "salary_changed"; message: string }[];
 };
 type SlipOverride = { kind: "adjust" | "set"; amountPaise: number; reason: string; by: string; at: string; baseGrossPaise: number; grossPaise: number };
-type Advice = { id: string; runId: string; refNo: string; totalPaise: number; rowCount: number; contentHash: string; signedBy: string | null; signedAt: string | null; createdAt: string };
+type Advice = { id: string; runId: string; refNo: string; totalPaise: number; rowCount: number; contentHash: string; signedBy: string | null; signedAt: string | null; signatoryEmail: string | null; createdAt: string };
 type AdviceDetail = Advice & { month: string; integrity: "ok" | "changed"; rows: { srNo: number; name: string; bankName: string; accountNo: string; ifsc: string; amountPaise: number }[] };
 type Template = { id: string; name: string; components: Component[] };
 type CompanyBankInfo = { bankName: string; branch: string; city: string; ifsc: string; accountMasked: string | null; updatedBy: string | null; updatedAt: string | null };
@@ -439,11 +439,13 @@ function BankAdvice({ canSign }: { canSign: boolean }) {
   const qc = useQueryClient();
   const runs = useQuery({ queryKey: ["payroll-runs"], queryFn: () => api<RunRow[]>("/payroll/runs") });
   const advices = useQuery({ queryKey: ["bank-advices"], queryFn: () => api<Advice[]>("/bank-advices") });
+  const signatories = useQuery({ queryKey: ["signatories"], queryFn: () => api<Signatory[]>("/signatories") });
   const [runId, setRunId] = useState("");
+  const [signer, setSigner] = useState("");
   const [sel, setSel] = useState<string | null>(null);
   const locked = (runs.data ?? []).filter((r) => r.status !== "draft");
   const gen = useMutation({
-    mutationFn: () => api<Advice>(`/payroll/runs/${runId}/bank-advice`, { method: "POST", body: {} }),
+    mutationFn: () => api<Advice>(`/payroll/runs/${runId}/bank-advice`, { method: "POST", body: { signatoryEmail: signer || null } }),
     onSuccess: (a) => { qc.invalidateQueries({ queryKey: ["bank-advices"] }); setSel(a.id); },
   });
   const monthOf = (rid: string) => runs.data?.find((r) => r.id === rid)?.month;
@@ -453,11 +455,12 @@ function BankAdvice({ canSign }: { canSign: boolean }) {
         <h2>Generate from a locked run</h2>
         <div className="grid" style={{ alignItems: "end" }}>
           <Field label="Locked payroll run"><select value={runId} onChange={(e) => setRunId(e.target.value)}><option value="">Select a run</option>{locked.map((r) => <option key={r.id} value={r.id}>{monthLabel(r.month)}</option>)}</select></Field>
+          <SignatoryPicker list={signatories.data} value={signer} onChange={setSigner} />
           <div><button className="btn p" disabled={!runId || gen.isPending} onClick={() => gen.mutate()}>{gen.isPending ? "Generating…" : "Generate bank advice"}</button></div>
         </div>
         <ErrorNote error={gen.error} />
         <InvalidBankList error={gen.error} />
-        <p className="k">Generation fails if any employee has invalid bank details. A signed advice cannot be regenerated.</p>
+        <p className="k">Generation fails if any employee has invalid bank details. A signed advice cannot be regenerated. When you choose a signatory, only that person can sign the advice, and their signature and stamp go on the letter.</p>
       </Card>
       <Card>
         <h2>Bank advices</h2>
@@ -472,8 +475,22 @@ function BankAdvice({ canSign }: { canSign: boolean }) {
           </tbody></table></div>
         )}
       </Card>
-      {sel && <AdviceView id={sel} canSign={canSign} />}
+      {sel && <AdviceView id={sel} canSign={canSign} signatories={signatories.data} />}
     </>
+  );
+}
+
+/** Without an uploaded signature the letter shows the name in handwriting style; without a stamp, the company stamp. */
+const sigLabel = (s: Signatory) => `${s.displayName}, ${s.designation}${s.hasSignature ? "" : " · typed signature"}`;
+/** Who signs the bank advice. Empty means any registered signatory may sign it. */
+function SignatoryPicker({ list, value, onChange, label = "Signatory" }: { list: Signatory[] | undefined; value: string; onChange: (v: string) => void; label?: string }) {
+  const known = (list ?? []).some((s) => s.email === value);
+  return (
+    <Field label={label}><select value={value} onChange={(e) => onChange(e.target.value)}>
+      <option value="">Any authorised signatory</option>
+      {(list ?? []).map((s) => <option key={s.id} value={s.email}>{sigLabel(s)}</option>)}
+      {value && !known && <option value={value}>{value}</option>}
+    </select></Field>
   );
 }
 
@@ -497,7 +514,7 @@ function InvalidBankList({ error }: { error: unknown }) {
   );
 }
 
-function AdviceView({ id, canSign }: { id: string; canSign: boolean }) {
+function AdviceView({ id, canSign, signatories }: { id: string; canSign: boolean; signatories: Signatory[] | undefined }) {
   const qc = useQueryClient();
   const d = useQuery({ queryKey: ["bank-advice", id], queryFn: () => api<AdviceDetail>(`/bank-advices/${id}`) });
   const [f, setF] = useState({ bank: "", branch: "", city: "", ifsc: "", debitAccount: "", date: today() });
@@ -506,6 +523,10 @@ function AdviceView({ id, canSign }: { id: string; canSign: boolean }) {
   const debitMismatch = accountConfirmError(f.debitAccount, debitConfirm);
   const [err, setErr] = useState<string | null>(null);
   const sign = useMutation({ mutationFn: () => api(`/bank-advices/${id}/sign`, { method: "POST", body: {} }), onSuccess: () => { qc.invalidateQueries({ queryKey: ["bank-advice", id] }); qc.invalidateQueries({ queryKey: ["bank-advices"] }); } });
+  const setSignatory = useMutation({
+    mutationFn: (email: string) => api(`/bank-advices/${id}/signatory`, { method: "PUT", body: { signatoryEmail: email || null } }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["bank-advice", id] }); qc.invalidateQueries({ queryKey: ["bank-advices"] }); },
+  });
   if (d.isLoading) return <Card><p>Loading…</p></Card>;
   if (d.error || !d.data) return <ErrorNote error={d.error} />;
   const a = d.data, ok = a.integrity === "ok";
@@ -533,6 +554,14 @@ function AdviceView({ id, canSign }: { id: string; canSign: boolean }) {
       <div style={tableWrap}><table className="t"><thead><tr><th>#</th><th>Name</th><th>Bank</th><th>Account</th><th>IFSC</th><th>Amount</th></tr></thead><tbody>
         {a.rows.map((r) => <tr key={r.srNo}><td>{r.srNo}</td><td>{r.name}</td><td>{r.bankName}</td><td>{r.accountNo}</td><td>{r.ifsc}</td><td>{inr(r.amountPaise)}</td></tr>)}
       </tbody></table></div>
+      <h2 style={{ marginTop: 16 }}>Signatory</h2>
+      {a.signedAt ? <p className="k">Signed by {a.signedBy}.</p> : (
+        <div className="grid" style={{ alignItems: "end" }}>
+          <SignatoryPicker label="Signed by" list={signatories} value={a.signatoryEmail ?? ""} onChange={(v) => setSignatory.mutate(v)} />
+          <p className="k" style={{ margin: 0 }}>{a.signatoryEmail ? "Only this person can sign. Their signature and stamp go on the letter." : "Any authorised signatory can sign. The letter carries the signature and stamp of whoever signs."}</p>
+        </div>
+      )}
+      <ErrorNote error={setSignatory.error} />
       <h2 style={{ marginTop: 16 }}>Letter details</h2>
       <p className="k">{cb?.bankName ? "Blank fields use the company bank account saved in Configuration → Company. Type here to use different details on this advice only." : "Tip: save the company bank account in Configuration → Company so these fill in on every advice."}</p>
       <div className="grid">

@@ -1,5 +1,5 @@
 import { MARKS_CSS, marksHtml, type Marks } from "./signatureMarksHtml";
-import { readFileSync } from "node:fs";
+import { logoImg } from "./brandLogo";
 import { CONSENT_PURPOSES } from "../../shared/hr/misc";
 import { formatINR, amountInWords } from "../../shared/hr/money";
 import { resolveComponents, type ComponentDef } from "../../shared/hr/payroll";
@@ -45,9 +45,7 @@ function dateText(p: Record<string, unknown>, key: string, label: string, fmt = 
 const row = (k: string, v: string) => `<tr><th>${esc(k)}</th><td>${v}</td></tr>`;
 const table = (rows: string[]) => `<table class="kv">${rows.join("")}</table>`;
 
-let LOGO = "";
-try { LOGO = "data:image/png;base64," + readFileSync(new URL("../../client/public/logo.png", import.meta.url)).toString("base64"); } catch { /* text fallback */ }
-const logo = (h: number) => (LOGO ? `<img src="${LOGO}" alt="Complynz" style="height:${h}px">` : `<b style="font-size:${h * 0.7}px;color:#0048e4">Complynz</b>`);
+const logo = logoImg;
 
 /** Rounded stripes in the corners, in the letterhead's blue, yellow and light blue. */
 const STRIPES_TL = `<svg class="st tl" viewBox="0 0 260 220" aria-hidden="true"><g stroke-linecap="round" stroke-width="22" fill="none">
