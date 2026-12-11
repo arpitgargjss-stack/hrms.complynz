@@ -1,6 +1,25 @@
-export function nextEmployeeCode(existing: string[]): string {
-  const max = existing.map((c) => /^CMPZ(\d+)$/.exec(c)?.[1]).filter(Boolean).map(Number).reduce((a, b) => Math.max(a, b as number), 0);
-  return "CMPZ" + String(max + 1).padStart(3, "0");
+/**
+ * Next employee code after the highest one in use. Codes in `reserved` (printed on another candidate's live offer)
+ * are skipped, so two open offers never carry the same code. Removing a candidate drops their reservation,
+ * which frees that code for the next offer.
+ */
+export function nextEmployeeCode(existing: string[], reserved: string[] = []): string {
+  const num = (c: string) => Number(/^CMPZ(\d+)$/.exec(c.trim().toUpperCase())?.[1] ?? NaN);
+  const max = existing.map(num).filter((n) => Number.isFinite(n)).reduce((a, b) => Math.max(a, b), 0);
+  const taken = new Set(reserved.map(num).filter((n) => Number.isFinite(n)));
+  let n = max + 1;
+  while (taken.has(n)) n++;
+  return "CMPZ" + String(n).padStart(3, "0");
+}
+/**
+ * Smallest positive sequence number not in `used`. Letter references take the lowest free number of the year,
+ * so a number freed by removing a candidate (or discarding a draft) is given out again before new ones.
+ */
+export function lowestFreeSeq(used: number[]): number {
+  const set = new Set(used.filter((n) => Number.isInteger(n) && n > 0));
+  let n = 1;
+  while (set.has(n)) n++;
+  return n;
 }
 /** Letter reference CMPZ/HR/<year>/<seq> */
 export function letterRef(year: number, seq: number): string { return `CMPZ/HR/${year}/${String(seq).padStart(4, "0")}`; }

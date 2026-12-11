@@ -135,6 +135,8 @@ export const acceptanceLinks = pgTable("hr_acceptance_links", {
   otpHash: text("otp_hash"), otpExpiresAt: timestamp("otp_expires_at", { withTimezone: true }), otpAttempts: integer("otp_attempts").notNull().default(0),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(), acceptedAt: timestamp("accepted_at", { withTimezone: true }),
   contentHash: text("content_hash"), createdAt: created(),
+  // The offer letters this link shows, chosen by HR when sharing. Null on older links: every issued offer of the candidate.
+  letterIds: jsonb("letter_ids").$type<string[]>(),
 });
 export const onboardingLinks = pgTable("hr_onboarding_links", {
   id: id(), candidateId: uuid("candidate_id").notNull(), tokenHash: text("token_hash").notNull().unique(),

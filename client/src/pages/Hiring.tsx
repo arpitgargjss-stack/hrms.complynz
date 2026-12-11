@@ -105,9 +105,13 @@ function Letters({ c }: { c: Candidate }) {
   const issue = useMutation({ mutationFn: (a: { id: string; step: string }) => api(`/letters/${a.id}/${a.step}`, { method: "POST", body: {} }), onSuccess: refresh });
   const me = useQuery({ queryKey: ["me"], queryFn: () => api<{ roles: string[] }>("/me") });
   const ceo = !!me.data?.roles.includes("super_admin");
-  const share = useMutation({ mutationFn: (a: { id: string; sendEmail: boolean }) => api<Shared>(`/letters/${a.id}/share`, { method: "POST", body: { sendEmail: a.sendEmail } }), onSuccess: (s) => { setShared(s); refresh(); } });
+  const share = useMutation({ mutationFn: (a: { id: string; sendEmail: boolean; letterIds: string[] }) => api<Shared>(`/letters/${a.id}/share`, { method: "POST", body: { sendEmail: a.sendEmail, letterIds: a.letterIds } }), onSuccess: (s) => { setShared(s); refresh(); } });
   const list = letters.data ?? [];
-  const issued = list.find((l) => l.status === "issued" && (l.type === "offer_short" || l.type === "offer_full"));
+  // Issued offers can go out on one link together, or one at a time. Unticked letters are left out of the link.
+  const issuedOffers = list.filter((l) => l.status === "issued" && (l.type === "offer_short" || l.type === "offer_full"));
+  const [skip, setSkip] = useState<Set<string>>(new Set());
+  const picked = issuedOffers.filter((l) => !skip.has(l.id));
+  const pickedLabel = picked.map((l) => `${typeLabel(l.type)} (${l.refNo})`).join(" and ");
   // Withdrawn letters do not count: once both formats are withdrawn (or discarded), HR can make a fresh pair.
   const live = (type: string) => list.some((l) => l.type === type && l.status !== "void");
   const hasOffers = live("offer_short") && live("offer_full");
@@ -123,12 +127,15 @@ function Letters({ c }: { c: Candidate }) {
             {(l.status === "draft" || l.status === "pending_approval") && <button className="btn" disabled={discard.isPending} onClick={() => { if (window.confirm(`Discard ${typeLabel(l.type)} (${l.refNo})? You can create it again below.`)) discard.mutate(l.id); }}>Discard draft</button>}</td></tr>)}
       </tbody></table></div>}
       <ErrorNote error={issue.error ?? discard.error} />
-      {issued && <div style={{ marginTop: 12 }}>
-        <p className="k">One acceptance link covers both offer formats. Email it to {c.email}, or get the link to share yourself. Either way the candidate verifies by a code sent to {c.email}. Each click makes a new link.</p>
+      {issuedOffers.length > 0 && <div style={{ marginTop: 12 }}>
+        <p className="k">Pick what the candidate gets. The acceptance link shows only the ticked letters, and accepting it accepts only those. Email it to {c.email}, or get the link to share yourself. Either way the candidate verifies by a code sent to {c.email}. Each click makes a new link.</p>
+        {issuedOffers.length > 1 && <div className="row-gap" style={{ margin: "6px 0 10px" }}>{issuedOffers.map((l) => <label key={l.id} style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
+          <input type="checkbox" checked={!skip.has(l.id)} onChange={(e) => { const n = new Set(skip); if (e.target.checked) n.delete(l.id); else n.add(l.id); setSkip(n); }} />{typeLabel(l.type)} <span className="k">{l.refNo}</span></label>)}</div>}
         <div className="row-gap">
-          <button className="btn p" disabled={share.isPending} onClick={() => { if (window.confirm(`Email the offer acceptance link to ${c.email}?`)) share.mutate({ id: issued.id, sendEmail: true }); }}>Email to candidate</button>
-          <button className="btn" disabled={share.isPending} onClick={() => share.mutate({ id: issued.id, sendEmail: false })}>Get share link</button>
+          <button className="btn p" disabled={share.isPending || !picked.length} onClick={() => { if (window.confirm(`Email an acceptance link for ${pickedLabel} to ${c.email}?`)) share.mutate({ id: picked[0].id, sendEmail: true, letterIds: picked.map((l) => l.id) }); }}>Email to candidate</button>
+          <button className="btn" disabled={share.isPending || !picked.length} onClick={() => share.mutate({ id: picked[0].id, sendEmail: false, letterIds: picked.map((l) => l.id) })}>Get share link</button>
         </div>
+        {!picked.length && <p className="k">Tick at least one letter.</p>}
         <ErrorNote error={share.error} />
       </div>}
       {shared && <CopyLink shared={shared} title="Acceptance link created" />}
@@ -230,6 +237,24 @@ function Convert({ c, onDone }: { c: Candidate; onDone: () => void }) {
   );
 }
 
+type Removed = { removed: boolean; refsReleased: string[]; employeeCodeReleased: string[] };
+/** Removes a candidate who dropped out. Asks first; the reason typed in the prompt goes to the audit log. */
+function useRemoveCandidate(onDone: (r: Removed) => void) {
+  const qc = useQueryClient();
+  const m = useMutation({
+    mutationFn: (a: { id: string; reason: string }) => api<Removed>(`/candidates/${a.id}`, { method: "DELETE", body: { reason: a.reason || undefined } }),
+    onSuccess: (r) => { ["candidates", "pipeline", "letters"].forEach((k) => qc.invalidateQueries({ queryKey: [k] })); onDone(r); },
+    onError: (e) => window.alert(e instanceof Error ? e.message : "Could not remove the candidate"),
+  });
+  const ask = (id: string, name: string, refs: string[] = []) => {
+    const reason = window.prompt(`Remove ${name} from hiring? Use this when a candidate drops out.\n\n`
+      + `This deletes their offer letters${refs.length ? ` (${refs.join(", ")})` : ""}, acceptance and onboarding links, and any documents they uploaded. `
+      + `The letter reference numbers and the employee code on their offer are freed for reuse. This cannot be undone.\n\nReason (optional), then OK to remove:`, "Candidate dropped out");
+    if (reason !== null) m.mutate({ id, reason: reason.trim() });
+  };
+  return { ask, pending: m.isPending };
+}
+
 type Pipeline = { stages: string[]; pipeline: { id: string; name: string; position: string | null; expectedJoining: string | null; stage: string }[];
   newJoiners: { id: string; name: string; code: string; joiningDate: string; steps: Record<string, boolean>; done: number; total: number }[] };
 const STEP_LABEL: Record<string, [string, string]> = { profile: ["Profile completed", "/people"], manager: ["Manager set", "/people"], salary: ["Salary set", "/payroll"], appointment: ["Appointment letter issued", "/letters"],
@@ -237,6 +262,7 @@ const STEP_LABEL: Record<string, [string, string]> = { profile: ["Profile comple
 
 function PipelineBoard({ onOpen }: { onOpen: (id: string) => void }) {
   const q = useQuery({ queryKey: ["pipeline"], queryFn: () => api<Pipeline>("/hiring/pipeline") });
+  const remove = useRemoveCandidate(() => {});
   if (q.error) return <ErrorNote error={q.error} />;
   if (!q.data) return <Card><p>Loading…</p></Card>;
   const d = q.data;
@@ -244,8 +270,12 @@ function PipelineBoard({ onOpen }: { onOpen: (id: string) => void }) {
     <div style={{ display: "grid", gridTemplateColumns: `repeat(${d.stages.length}, minmax(150px, 1fr))`, gap: 10, overflowX: "auto", paddingBottom: 8, marginBottom: 16 }}>
       {d.stages.map((st) => { const items = d.pipeline.filter((x) => x.stage === st); return <div key={st} style={{ background: "var(--ch-grid)", borderRadius: 14, padding: 10, minHeight: 160 }}>
         <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, fontWeight: 700, marginBottom: 8 }}><span>{st}</span><span className="k">{items.length}</span></div>
-        {items.map((x) => <button key={x.id} onClick={() => onOpen(x.id)} className="card" style={{ display: "block", width: "100%", textAlign: "left", font: "inherit", padding: 10, marginBottom: 8, cursor: "pointer" }}>
-          <b style={{ fontSize: 13 }}>{x.name}</b><div className="k">{x.position ?? "No position"}{x.expectedJoining ? ` · joins ${x.expectedJoining}` : ""}</div></button>)}
+        {items.map((x) => <div key={x.id} className="card" style={{ position: "relative", padding: 0, marginBottom: 8 }}>
+          <button onClick={() => onOpen(x.id)} style={{ display: "block", width: "100%", textAlign: "left", font: "inherit", color: "inherit", background: "none", border: 0, padding: "10px 30px 10px 10px", cursor: "pointer" }}>
+            <b style={{ fontSize: 13 }}>{x.name}</b><div className="k">{x.position ?? "No position"}{x.expectedJoining ? ` · joins ${x.expectedJoining}` : ""}</div></button>
+          <button title={`Remove ${x.name} (dropped out)`} aria-label={`Remove ${x.name}`} disabled={remove.pending} onClick={() => remove.ask(x.id, x.name)}
+            style={{ position: "absolute", top: 4, right: 4, background: "none", border: 0, color: "var(--muted, #888)", cursor: "pointer", fontSize: 16, lineHeight: 1, padding: 4 }}>×</button>
+        </div>)}
       </div>; })}
     </div>
     <Card><h2>New joiners, first 45 days</h2><p className="k">What is still open for each person who joined recently. Click a step to go where it is done.</p>
@@ -266,19 +296,25 @@ export default function Hiring() {
   const c = (list.data ?? []).find((x) => x.id === sel);
   const select = (id: string) => { setSel(id); window.scrollTo({ top: 0, behavior: "smooth" }); };
   const open = (id: string) => { select(id); setTab("candidates"); };
+  const [removed, setRemoved] = useState<string | null>(null);
+  const remove = useRemoveCandidate((r) => { setSel(null); setRemoved(r.refsReleased.length || r.employeeCodeReleased.length ? `Candidate removed. Freed for reuse: ${[...r.refsReleased, ...r.employeeCodeReleased].join(", ")}.` : "Candidate removed."); });
+  const candLetters = useQuery({ queryKey: ["letters", sel], queryFn: () => api<Letter[]>(`/letters?candidateId=${sel}`), enabled: !!sel });
   return (
     <Page title="Hiring and onboarding" actions={<button className="btn p" onClick={() => setAdding(!adding)}>{adding ? "Close" : "Add candidate"}</button>}>
       <ErrorNote error={list.error} />
+      {removed && <div className="note ok" role="status">{removed} <button className="btn" onClick={() => setRemoved(null)}>Dismiss</button></div>}
       {adding && <AddCandidate onDone={() => { setAdding(false); qc.invalidateQueries({ queryKey: ["candidates"] }); qc.invalidateQueries({ queryKey: ["pipeline"] }); }} />}
       <div className="tabs" role="tablist">{[["pipeline", "Pipeline"], ["candidates", "Candidates"]].map(([k, l]) => <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""} onClick={() => { setTab(k); setSel(null); }}>{l}</button>)}</div>
       {tab === "pipeline" && <PipelineBoard onOpen={open} />}
-      {tab === "candidates" && c && <><div className="row-gap" style={{ alignItems: "center", margin: "4px 0 8px" }}><button className="btn" onClick={() => setSel(null)}>← All candidates</button><h2 style={{ margin: 0 }}>{c.fullName}</h2><Chip tone={tone(c.status)}>{c.status}</Chip><span className="k">{[c.position, c.email].filter(Boolean).join(" · ")}</span></div>
+      {tab === "candidates" && c && <><div className="row-gap" style={{ alignItems: "center", margin: "4px 0 8px" }}><button className="btn" onClick={() => setSel(null)}>← All candidates</button><h2 style={{ margin: 0 }}>{c.fullName}</h2><Chip tone={tone(c.status)}>{c.status}</Chip><span className="k">{[c.position, c.email].filter(Boolean).join(" · ")}</span>
+        {c.status !== "joined" && <button className="btn" style={{ marginLeft: "auto" }} disabled={remove.pending} onClick={() => remove.ask(c.id, c.fullName, (candLetters.data ?? []).map((l) => l.refNo))}>Remove candidate</button>}</div>
         <Letters key={"l" + c.id} c={c} /><ConsentChoices key={"cc" + c.id} c={c} /><Onboarding key={"o" + c.id} c={c} /><Convert key={"c" + c.id} c={c} onDone={() => qc.invalidateQueries({ queryKey: ["candidates"] })} /></>}
       {tab === "candidates" && !c && <><Card>
         <DataTable rows={list.data ?? []} rowKey={(x) => x.id} file="candidates" initialSort={{ key: "joining", dir: -1 }} empty="No candidates yet." onRow={(x) => select(x.id)}
           cols={[{ key: "name", label: "Name", value: (x) => x.fullName, render: (x) => <>{x.fullName}<br /><span className="k">{x.email}</span></> }, { key: "pos", label: "Position", value: (x) => x.position ?? null, filter: true },
             { key: "joining", label: "Expected joining", value: (x) => x.expectedJoining ?? null }, { key: "status", label: "Status", value: (x) => x.status, filter: true, render: (x) => <Chip tone={tone(x.status)}>{x.status}</Chip> },
-            { key: "act", label: "", value: () => null, render: (x) => <button className="btn" onClick={(e) => { e.stopPropagation(); select(x.id); }}>Open</button> }]} />
+            { key: "act", label: "", value: () => null, render: (x) => <div className="row-gap"><button className="btn" onClick={(e) => { e.stopPropagation(); select(x.id); }}>Open</button>
+              {x.status !== "joined" && <button className="btn" disabled={remove.pending} onClick={(e) => { e.stopPropagation(); remove.ask(x.id, x.fullName); }}>Remove</button>}</div> }]} />
       </Card></>}
     </Page>
   );

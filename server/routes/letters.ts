@@ -1,19 +1,21 @@
 import { Router } from "express";
 import { z } from "zod";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { db, schema } from "../db";
 import { env } from "../env";
 import { wrap, parse, HttpError } from "./util";
 import { logAudit } from "../lib/audit";
 import { encryptField, decryptField, hmac, maskTail, newToken } from "../lib/crypto";
 import { sendEmail } from "../lib/email";
+import { removeStoredFiles } from "../lib/files";
 import { renderLetter } from "../lib/letterHtml";
 import { LETTER_TYPES, COMPANY_DEFAULTS, type CompanyProfile } from "../../shared/hr/letters";
 import { letterContext } from "../lib/letterContext";
 import { carryOfferConsents, offerConsentRecord } from "../lib/offerConsents";
 import { CONSENT_PURPOSES } from "../../shared/hr/misc";
 import { need, requireHr, idParam, dateStr } from "../lib/routeHelpers";
-import { letterRef, nextEmployeeCode } from "../../shared/hr/misc";
+import { nextEmployeeCode } from "../../shared/hr/misc";
+import { allocLetterRef, reservedEmployeeCodes } from "../lib/refCodes";
 import { canAccess } from "../../shared/hr/access";
 import { fillEmail } from "../../shared/hr/emailTemplates";
 import { candidateSteps, copyForLink } from "../../shared/hr/onboardingChecklist";
@@ -63,15 +65,47 @@ r.patch("/candidates/:id", wrap(async (req, res) => {
   await logAudit(req.actor!.email, "candidate.update", "candidate", row.id, { fields: Object.keys(b) });
   res.json(row);
 }));
+/**
+ * Removes a candidate who dropped out, with their letters, acceptance and onboarding links, and the documents they uploaded.
+ * Their letter references (CMPZ/HR/<year>/<seq>) and the employee code on their offer become free and are given out again.
+ * A candidate who has joined, or whose letters already belong to an employee record, cannot be removed.
+ */
 r.delete("/candidates/:id", wrap(async (req, res) => {
   need(req, "hiring.manage", "all");
   const id = idParam(req);
-  const [l] = await db.select({ id: A.letters.id }).from(A.letters).where(eq(A.letters.candidateId, id)).limit(1);
-  if (l) throw new HttpError(409, "Candidate has letters; mark as declined instead");
-  await db.delete(A.onboardingLinks).where(eq(A.onboardingLinks.candidateId, id));
-  await db.delete(A.candidates).where(eq(A.candidates.id, id));
-  await logAudit(req.actor!.email, "candidate.delete", "candidate", id);
-  res.json({ ok: true });
+  const b = parse(z.object({ reason: z.string().trim().max(300).optional() }), req.body ?? {});
+  const out = await db.transaction(async (tx) => {
+    // Same locks as letter reference and employee code allocation, so nothing is handed out halfway through a removal.
+    await tx.execute(sql`select pg_advisory_xact_lock(7101)`);
+    await tx.execute(sql`select pg_advisory_xact_lock(7102)`);
+    const [c] = await tx.select().from(A.candidates).where(eq(A.candidates.id, id)).limit(1).for("update");
+    if (!c) throw new HttpError(404, "Not found");
+    if (c.status === "joined") throw new HttpError(409, "This candidate has joined and has an employee record. Use the exit process in People instead.");
+    const lets = await tx.select({ id: A.letters.id, type: A.letters.type, refNo: A.letters.refNo, status: A.letters.status, employeeId: A.letters.employeeId, payload: A.letters.payload })
+      .from(A.letters).where(eq(A.letters.candidateId, id));
+    if (lets.some((l) => l.employeeId)) throw new HttpError(409, "This candidate's letters belong to an employee record, so the candidate cannot be removed.");
+    const onb = await tx.select({ submitted: A.onboardingLinks.submitted }).from(A.onboardingLinks).where(eq(A.onboardingLinks.candidateId, id));
+    const fileIds = onb.flatMap((o) => ((o.submitted as Submission | null)?.documents ?? []).map((d) => d.fileId));
+    // Only files that were never moved to an employee.
+    const files = fileIds.length ? await tx.select({ id: A.files.id, storageKey: A.files.storageKey }).from(A.files).where(and(inArray(A.files.id, fileIds), isNull(A.files.ownerEmployeeId))) : [];
+    const letterIds = lets.map((l) => l.id);
+    if (letterIds.length) {
+      await tx.delete(A.acceptanceLinks).where(inArray(A.acceptanceLinks.letterId, letterIds));
+      await tx.delete(A.letters).where(inArray(A.letters.id, letterIds));
+    }
+    await tx.delete(A.onboardingLinks).where(eq(A.onboardingLinks.candidateId, id));
+    if (files.length) await tx.delete(A.files).where(inArray(A.files.id, files.map((f) => f.id)));
+    await tx.delete(A.candidates).where(eq(A.candidates.id, id));
+    const codes = [...new Set(lets.map((l) => String((l.payload as Record<string, unknown> | null)?.employeeCode ?? "").trim().toUpperCase()).filter((x) => /^CMPZ\d+$/.test(x)))];
+    return { c, lets, codes, storageKeys: files.map((f) => f.storageKey) };
+  });
+  await removeStoredFiles(out.storageKeys);
+  const released = out.lets.map((l) => l.refNo).sort();
+  await logAudit(req.actor!.email, "candidate.remove", "candidate", id, {
+    name: out.c.fullName, position: out.c.position, status: out.c.status, reason: b.reason ?? null,
+    lettersRemoved: out.lets.map((l) => ({ type: l.type, refNo: l.refNo, status: l.status })), refsReleased: released, employeeCodeReleased: out.codes, documentsRemoved: out.storageKeys.length,
+  });
+  res.json({ removed: true, refsReleased: released, employeeCodeReleased: out.codes });
 }));
 
 // ---------- letters ----------
@@ -110,10 +144,7 @@ r.post("/letters", wrap(async (req, res) => {
   if (b.employeeId) { const [e] = await db.select({ id: A.employees.id }).from(A.employees).where(eq(A.employees.id, b.employeeId)).limit(1); if (!e) throw new HttpError(404, "Employee not found"); }
   const year = new Date().getUTCFullYear();
   const row = await db.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(7101)`);
-    const res2 = await tx.execute(sql`select coalesce(max(cast(split_part(ref_no, '/', 4) as integer)), 0) as m from hr_letters where ref_no like ${`CMPZ/HR/${year}/%`}`);
-    const max = Number((res2.rows[0] as { m: number | string } | undefined)?.m ?? 0);
-    const [ins] = await tx.insert(A.letters).values({ type: b.type, refNo: letterRef(year, max + 1), candidateId: b.candidateId, employeeId: b.employeeId, payload: b.payload, createdBy: req.actor!.email }).returning();
+    const [ins] = await tx.insert(A.letters).values({ type: b.type, refNo: await allocLetterRef(tx, year), candidateId: b.candidateId, employeeId: b.employeeId, payload: b.payload, createdBy: req.actor!.email }).returning();
     return ins;
   });
   await logAudit(req.actor!.email, "letter.create", "letter", row.id, { type: row.type, refNo: row.refNo });
@@ -215,9 +246,11 @@ r.get("/letters/prefill", wrap(async (req, res) => {
       .where(and(eq(A.onboardingLinks.candidateId, c.id), sql`${A.onboardingLinks.completedAt} is not null`)).orderBy(desc(A.onboardingLinks.completedAt)).limit(1);
     const personal = ((link?.submitted as Submission | null)?.personal ?? {}) as Record<string, string | undefined>;
     const codes = (await db.select({ code: A.employees.code }).from(A.employees)).map((x) => x.code);
+    // Codes on other candidates' open offers are taken; a removed candidate's code is free again.
+    const reserved = await reservedEmployeeCodes(c.id);
     const str = (x: unknown) => (typeof x === "string" && x.trim() ? x.trim() : undefined);
     return res.json({ name: str(personal.fullName) ?? c.fullName, values: {
-      position: c.position ?? undefined, department: d?.n, joiningDate: c.expectedJoining ?? undefined, employeeCode: nextEmployeeCode(codes),
+      position: c.position ?? undefined, department: d?.n, joiningDate: c.expectedJoining ?? undefined, employeeCode: nextEmployeeCode(codes, reserved),
       addressLine1: str(personal.address), relationName: str(personal.relationName), aadhaarLast4: str(personal.aadhaarLast4), ndaDate: new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10),
     } });
   }
@@ -283,17 +316,30 @@ const DEFAULT_OFFER_TEMPLATE = {
 r.post("/letters/:id/share", wrap(async (req, res) => {
   need(req, "letters.generate", "all");
   // sendEmail: false creates the link for HR to share themselves; omitted or true also emails it to the candidate.
-  const b = parse(z.object({ recipientEmail: z.string().trim().toLowerCase().email().max(200).optional(), sendEmail: z.boolean().optional() }), req.body ?? {});
+  // letterIds: which of the candidate's issued offers the link shows (for example only the full offer). Omitted: all of them.
+  const b = parse(z.object({ recipientEmail: z.string().trim().toLowerCase().email().max(200).optional(), sendEmail: z.boolean().optional(),
+    letterIds: z.array(z.string().uuid()).min(1, "Pick at least one letter to send").max(10).optional() }), req.body ?? {});
   const [l] = await db.select().from(A.letters).where(eq(A.letters.id, idParam(req))).limit(1);
   if (!l) throw new HttpError(404, "Not found");
   // A letter can be issued only after the CEO approves it, so this also keeps unapproved offers from being emailed.
   if (l.status !== "issued") throw new HttpError(409, "Issue the letter before sharing");
+  let letterIds: string[] | null = null;
+  if (b.letterIds) {
+    const ids = [...new Set(b.letterIds)];
+    const picked = await db.select({ id: A.letters.id, type: A.letters.type, status: A.letters.status, candidateId: A.letters.candidateId, employeeId: A.letters.employeeId })
+      .from(A.letters).where(inArray(A.letters.id, ids));
+    const sameRecipient = (x: (typeof picked)[number]) => (l.candidateId ? x.candidateId === l.candidateId : x.employeeId === l.employeeId && !x.candidateId);
+    if (picked.length !== ids.length || !picked.every(sameRecipient)) throw new HttpError(400, "Pick letters of this candidate only");
+    if (l.candidateId && !picked.every((x) => x.type === "offer_short" || x.type === "offer_full")) throw new HttpError(400, "Only offer letters can be sent together");
+    if (!picked.every((x) => x.status === "issued")) throw new HttpError(409, "Only issued letters that are not accepted yet can be sent");
+    letterIds = ids;
+  }
   const who = await recipientName(l);
   const email = b.recipientEmail ?? who.email;
   if (!email) throw new HttpError(400, "No recipient email available");
   const { token, hash } = newToken();
   const expiresAt = new Date(Date.now() + 7 * 86400_000);
-  await db.insert(A.acceptanceLinks).values({ letterId: l.id, tokenHash: hash, recipientEmailHash: hmac(email, "recipient"), recipientEmail: email, expiresAt });
+  await db.insert(A.acceptanceLinks).values({ letterId: letterIds?.[0] ?? l.id, letterIds, tokenHash: hash, recipientEmailHash: hmac(email, "recipient"), recipientEmail: email, expiresAt });
   const linkPath = `/accept/${token}`;
   const [tpl] = await db.select().from(A.emailTemplates).where(eq(A.emailTemplates.key, "offer_link")).limit(1);
   const t = tpl ?? DEFAULT_OFFER_TEMPLATE;
@@ -302,7 +348,7 @@ r.post("/letters/:id/share", wrap(async (req, res) => {
   const all = { ...(await textPlaceholderValues()), ...vars };
   const emailRequested = b.sendEmail !== false;
   const sent = emailRequested ? await sendEmail({ to: email, subject: fillEmail(t.subject, all), text: fillEmail(t.body, all) }) : false;
-  await logAudit(req.actor!.email, "letter.share", "letter", l.id, { expiresAt, emailRequested, emailed: sent });
+  await logAudit(req.actor!.email, "letter.share", "letter", l.id, { expiresAt, emailRequested, emailed: sent, letterIds: letterIds ?? "all issued offers" });
   res.status(201).json({ linkPath, expiresAt, emailRequested, emailed: sent }); // the only time the link path is returned
 }));
 
@@ -316,12 +362,12 @@ r.get("/hiring/pipeline", wrap(async (req, res) => {
   const [cands, lets, links, onb, joiners, [{ policies }]] = await Promise.all([
     db.select().from(A.candidates).orderBy(desc(A.candidates.createdAt)),
     db.select({ id: A.letters.id, candidateId: A.letters.candidateId, employeeId: A.letters.employeeId, type: A.letters.type, status: A.letters.status }).from(A.letters),
-    db.select({ candidateId: A.acceptanceLinks.letterId }).from(A.acceptanceLinks),
+    db.select({ letterId: A.acceptanceLinks.letterId, letterIds: A.acceptanceLinks.letterIds }).from(A.acceptanceLinks),
     db.select({ candidateId: A.onboardingLinks.candidateId, completedAt: A.onboardingLinks.completedAt }).from(A.onboardingLinks),
     db.select().from(A.employees).where(and(sql`${A.employees.joiningDate} >= ${since}`, inArray(A.employees.status, ["active", "notice"]))),
     db.select({ policies: sql<number>`count(*)::int` }).from(A.policies),
   ]);
-  const shared = new Set(links.map((l) => l.candidateId));
+  const shared = new Set(links.flatMap((l) => [l.letterId, ...(l.letterIds ?? [])]));
   const offerOf = (cid: string) => lets.filter((l) => l.candidateId === cid && (l.type === "offer_short" || l.type === "offer_full") && l.status !== "void");
   const stageOf = (c: (typeof cands)[number]): string | null => {
     if (c.status === "joined" || c.status === "declined") return null;
@@ -453,7 +499,7 @@ r.post("/candidates/:id/convert", wrap(async (req, res) => {
       .where(and(eq(A.letters.candidateId, id), inArray(A.letters.type, ["offer_full", "offer_short"]), sql`${A.letters.status} <> 'void'`)).orderBy(desc(A.letters.createdAt));
     const printed = offers.map((o) => String((o.payload as Record<string, unknown>)?.employeeCode ?? "").trim().toUpperCase()).find((x) => /^CMPZ\d{3,}$/.test(x) && !codes.includes(x));
     const [e] = await tx.insert(A.employees).values({
-      code: printed ?? nextEmployeeCode(codes), workEmail: b.workEmail, fullName: personal.fullName?.trim() || c.fullName, personalEmail: c.email, phone: personal.phone ?? c.phone ?? null,
+      code: printed ?? nextEmployeeCode(codes, await reservedEmployeeCodes(id)), workEmail: b.workEmail, fullName: personal.fullName?.trim() || c.fullName, personalEmail: c.email, phone: personal.phone ?? c.phone ?? null,
       dob: personal.dob ?? null, gender: personal.gender ?? null, joiningDate,
       departmentId: b.departmentId ?? c.departmentId ?? null, designationId: b.designationId ?? null, locationId: b.locationId ?? null, managerId: b.managerId ?? null,
       employmentType: b.employmentType ?? "full_time", status: "active",
