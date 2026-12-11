@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { isWorkingDay, leaveDaysX2, entitlementX2, paidDaysX2, type CalendarSettings } from "./leave";
 import { checkClaim, type ReimbPolicy } from "./reimbursement";
 import { buildAdvice, toCsv } from "./bankAdvice";
-import { nextEmployeeCode, letterRef, upcomingEvents, shouldShowResults } from "./misc";
+import { nextEmployeeCode, letterRef, lowestFreeSeq, upcomingEvents, shouldShowResults } from "./misc";
 
 const cal: CalendarSettings = { weeklyOff: [0], saturdays: { mode: "alternate", offWeeks: [2, 4] }, workStart: "10:00", workEnd: "18:30" };
 
@@ -46,6 +46,13 @@ test("bank advice validates, totals, neutralises csv formulas", () => {
 });
 test("codes, refs, events, anonymity threshold", () => {
   assert.equal(nextEmployeeCode(["CMPZ001", "CMPZ009"]), "CMPZ010");
+  // Codes on other candidates' open offers are skipped; once released, the lowest one is free again.
+  assert.equal(nextEmployeeCode(["CMPZ009"], ["CMPZ010", "cmpz011", "CMPZ005"]), "CMPZ012");
+  assert.equal(nextEmployeeCode(["CMPZ009"], ["CMPZ011"]), "CMPZ010");
+  assert.equal(lowestFreeSeq([]), 1);
+  assert.equal(lowestFreeSeq([1, 2, 3]), 4);
+  assert.equal(lowestFreeSeq([1, 2, 4, 5]), 3);
+  assert.equal(lowestFreeSeq([2, 3]), 1);
   assert.equal(letterRef(2026, 7), "CMPZ/HR/2026/0007");
   const ev = upcomingEvents("2026-11-13", [
     { id: "1", name: "A", dob: "1990-11-20", joiningDate: "2022-11-18", birthdayOptIn: true },

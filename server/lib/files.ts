@@ -1,4 +1,4 @@
-import { mkdir, writeFile, readFile } from "node:fs/promises";
+import { mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { db, schema } from "../db";
@@ -25,4 +25,13 @@ export async function readFileBytes(storageKey: string): Promise<Buffer> {
   const full = path.resolve(env.FILE_STORAGE_DIR, storageKey);
   if (!full.startsWith(path.resolve(env.FILE_STORAGE_DIR))) throw new Error("Bad path");
   return readFile(full);
+}
+/** Deletes stored file bytes after their rows are gone. Best effort: a missing file is fine, other failures are only logged. */
+export async function removeStoredFiles(storageKeys: string[]): Promise<void> {
+  const root = path.resolve(env.FILE_STORAGE_DIR);
+  await Promise.all(storageKeys.map(async (k) => {
+    const full = path.resolve(root, k);
+    if (!full.startsWith(root + path.sep)) return;
+    await rm(full, { force: true }).catch(() => console.error("could not delete a stored file"));
+  }));
 }

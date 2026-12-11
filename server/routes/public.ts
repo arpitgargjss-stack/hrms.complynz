@@ -95,11 +95,14 @@ r.post("/accept/:token/verify-otp", wrap(async (req, res) => {
   res.json({ session: makeSession(th, Date.now(), signAccept) });
 }));
 
-async function renderSet(letterId: string) {
-  const [first] = await db.select().from(A.letters).where(eq(A.letters.id, letterId)).limit(1);
+/** The letters a link shows: the ones HR picked when sharing, or (older links) every issued offer of the candidate. */
+async function renderSet(link: { letterId: string; letterIds: string[] | null }) {
+  const [first] = await db.select().from(A.letters).where(eq(A.letters.id, link.letterId)).limit(1);
   if (!first) return { letters: [] as { id: string; type: string; refNo: string; html: string }[], html: "", contentHash: sha256("") };
   let set = [first];
-  if (first.candidateId) {
+  if (link.letterIds?.length) {
+    set = await db.select().from(A.letters).where(and(inArray(A.letters.id, link.letterIds), inArray(A.letters.status, ["issued", "accepted"]))).orderBy(asc(A.letters.type));
+  } else if (first.candidateId) {
     set = await db.select().from(A.letters).where(and(eq(A.letters.candidateId, first.candidateId), inArray(A.letters.type, ["offer_short", "offer_full"]), inArray(A.letters.status, ["issued", "accepted"]))).orderBy(asc(A.letters.type));
     if (!set.length) set = [first];
   }
@@ -115,7 +118,8 @@ r.get("/accept/:token/letter", wrap(async (req, res) => {
   const th = tokenHashOf(param(req, "token")); guard(req, th);
   const { link } = await loadLink(param(req, "token"));
   if (!link || !checkSession(hdr(req, "x-accept-session"), th, Date.now(), signAccept, safeEqualHex)) throw new HttpError(400, GENERIC);
-  const set = await renderSet(link.letterId);
+  const set = await renderSet(link);
+  if (!set.letters.length) throw new HttpError(400, GENERIC); // every letter on this link was withdrawn
   res.json({ letters: set.letters.map((l) => ({ id: l.id, type: l.type, refNo: l.refNo, html: l.html })), html: set.html, consentPurposes: CONSENT_PURPOSES, accepted: !!link.acceptedAt });
 }));
 
@@ -135,7 +139,8 @@ r.post("/accept/:token/verify", wrap(async (req, res) => {
   const viaSession = checkSession(hdr(req, "x-accept-session"), th, Date.now(), signAccept, safeEqualHex);
   if (!viaSession && !(b.otp && (await checkAcceptOtp(link, th, b.otp)))) throw new HttpError(400, GENERIC);
 
-  const set = await renderSet(link.letterId);
+  const set = await renderSet(link);
+  if (!set.letters.length) throw new HttpError(400, GENERIC);
   const subjectId = "cand_" + hmac(th, "subject").slice(0, 24);
   const now = new Date();
   const ok = await db.transaction(async (tx) => {

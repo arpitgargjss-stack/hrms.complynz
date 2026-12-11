@@ -8,7 +8,7 @@ import { need, idParam, istDate, monthRange } from "../lib/routeHelpers";
 import { FNF_DEFAULTS, computeFnf, payBy, type FnfInput, type FnfRules } from "../../shared/hr/fnf";
 import { resolveComponents, type ComponentDef } from "../../shared/hr/payroll";
 import { entitlementX2, balanceX2 } from "../../shared/hr/leave";
-import { letterRef } from "../../shared/hr/misc";
+import { allocLetterRef } from "../lib/refCodes";
 import { usage } from "./time";
 import { sql } from "drizzle-orm";
 
@@ -112,11 +112,8 @@ r.post("/fnf/:id", wrap(async (req, res) => {
   const [des] = e.designationId ? await db.select({ n: A.designations.name }).from(A.designations).where(eq(A.designations.id, e.designationId)).limit(1) : [];
   const fnf = { ...result, lastWorkingDay: b.lastWorkingDay, joiningDate: b.joiningDate, payBy: payBy(b.lastWorkingDay, rs.payWithinWorkingDays), position: des?.n, code: e.code };
   const out = await db.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(7101)`);
     const year = new Date().getUTCFullYear();
-    const res2 = await tx.execute(sql`select coalesce(max(cast(split_part(ref_no, '/', 4) as integer)), 0) as m from hr_letters where ref_no like ${`CMPZ/HR/${year}/%`}`);
-    const max = Number((res2.rows[0] as { m: number | string } | undefined)?.m ?? 0);
-    const [letter] = await tx.insert(A.letters).values({ type: "fnf_statement", refNo: letterRef(year, max + 1), employeeId, payload: { fnf }, createdBy: req.actor!.email, status: "pending_approval", submittedBy: req.actor!.email, submittedAt: new Date() }).returning();
+    const [letter] = await tx.insert(A.letters).values({ type: "fnf_statement", refNo: await allocLetterRef(tx, year), employeeId, payload: { fnf }, createdBy: req.actor!.email, status: "pending_approval", submittedBy: req.actor!.email, submittedAt: new Date() }).returning();
     const [s] = await tx.insert(A.fnfSettlements).values({ employeeId, inputs: b, result: fnf, rules: rs, letterId: letter.id, createdBy: req.actor!.email }).returning();
     return { settlement: s, letter };
   });

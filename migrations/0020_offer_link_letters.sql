@@ -1,0 +1,1 @@
+ALTER TABLE "hr_acceptance_links" ADD COLUMN "letter_ids" jsonb;

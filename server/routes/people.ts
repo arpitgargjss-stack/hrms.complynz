@@ -14,6 +14,7 @@ import { sendConsentEvent } from "../lib/consentClient";
 import { canSeeVibePhoto, personOf } from "../lib/vibe";
 import { scopeFor, canAccess, type Capability, type Scope } from "../../shared/hr/access";
 import { nextEmployeeCode, CONSENT_PURPOSES, upcomingEvents } from "../../shared/hr/misc";
+import { reservedEmployeeCodes } from "../lib/refCodes";
 import { LOGIN_PURPOSE, onLoginConsent } from "../lib/loginDays";
 import { INDIAN_STATES } from "../../shared/hr/presets";
 import { missingProfileFields, missingAcknowledgements, PROFILE_ACKNOWLEDGEMENTS, PROFILE_NOTICE_VERSION } from "../../shared/hr/profile";
@@ -266,8 +267,9 @@ r.post("/employees", wrap(async (req, res) => {
   const b = parse(createEmployee, req.body);
   await assertRefs(b);
   const codes = (await db.select({ code: S.employees.code }).from(S.employees)).map((x) => x.code);
+  // Skip codes already printed on open offers to candidates.
   const [row] = await uniq(db.insert(S.employees).values({
-    code: nextEmployeeCode(codes), workEmail: b.workEmail, fullName: b.fullName, personalEmail: b.personalEmail ?? null, phone: b.phone ?? null,
+    code: nextEmployeeCode(codes, await reservedEmployeeCodes()), workEmail: b.workEmail, fullName: b.fullName, personalEmail: b.personalEmail ?? null, phone: b.phone ?? null,
     dob: b.dob ?? null, gender: b.gender ?? null, joiningDate: b.joiningDate, departmentId: b.departmentId ?? null,
     designationId: b.designationId ?? null, locationId: b.locationId ?? null, managerId: b.managerId ?? null,
     employmentType: b.employmentType ?? "full_time", panEnc: b.pan ? encryptField(b.pan) : null,

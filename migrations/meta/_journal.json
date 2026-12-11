@@ -141,6 +141,13 @@
       "when": 1796274757615,
       "tag": "0019_bank_advice_signatory",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1796970345076,
+      "tag": "0020_offer_link_letters",
+      "breakpoints": true
     }
   ]
 }
